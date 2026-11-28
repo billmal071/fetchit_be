@@ -1,12 +1,22 @@
 -- A request now carries its own copy of the offer-acceptance window, taken when it is
 -- created (or reopened), so an admin editing shopping_config.offer_acceptance_window_minutes
--- can no longer expire requests that already exist. DEFAULT only lets the column be added to
--- a populated table and is KEPT: during a deploy the previous application version is still
--- running and does not supply the column, so dropping it here would make request creation fail
--- until that process restarts. The new code always supplies the value explicitly; drop the
--- default in a later migration once every writer runs it.
+-- can no longer expire requests that already exist.
+--
+-- The column keeps a DEFAULT for the deploy: the previous application version is still running
+-- and does not supply the column, so a request it creates must get the CURRENT configured
+-- window (not a constant) or it would expire on the wrong schedule. The new code always
+-- supplies the value explicitly. Drop the default in a later migration once every writer runs it.
+CREATE FUNCTION "shopping_request_default_acceptance_window"() RETURNS INTEGER
+LANGUAGE sql STABLE AS $$
+  SELECT COALESCE(
+    (SELECT "offer_acceptance_window_minutes" FROM "shopping_config" WHERE "id" = 1),
+    1440
+  )
+$$;
+
 ALTER TABLE "shopping_requests"
-  ADD COLUMN "offer_acceptance_window_minutes" INTEGER NOT NULL DEFAULT 1440;
+  ADD COLUMN "offer_acceptance_window_minutes" INTEGER NOT NULL
+  DEFAULT "shopping_request_default_acceptance_window"();
 
 -- BACKFILL START
 -- Existing requests get the CURRENT configured window, so what the lazy expiry does for them

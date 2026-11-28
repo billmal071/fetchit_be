@@ -2444,6 +2444,42 @@ suite('shopping repositories (real Postgres)', () => {
       }
     });
 
+    it('an insert that omits the column (the previous app version) gets the CURRENT configured window', async () => {
+      const config = await db.shoppingConfig.findUniqueOrThrow({ where: { id: 1 } });
+      try {
+        await db.shoppingConfig.update({
+          where: { id: 1 },
+          data: { offerAcceptanceWindowMinutes: 60 },
+        });
+        const template = await makeRequest(loc1, [cat1]);
+        const cols = (
+          await db.$queryRaw<Array<{ column_name: string }>>`
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'shopping_requests'
+              AND column_name NOT IN ('id', 'reference', 'offer_acceptance_window_minutes')`
+        ).map((c) => `"${c.column_name}"`);
+        const list = cols.join(', ');
+        const id = randomUUID();
+        // what the previous release's INSERT does: it never names the new column
+        await db.$executeRawUnsafe(
+          `INSERT INTO shopping_requests ("id", "reference", ${list})
+           SELECT '${id}', 'SR-${id.slice(0, 8)}', ${list} FROM shopping_requests WHERE id = '${template.id}'`,
+        );
+        expect(await windowOf(id)).toBe(60);
+        // changing the setting afterwards does not move a request that already exists
+        await db.shoppingConfig.update({
+          where: { id: 1 },
+          data: { offerAcceptanceWindowMinutes: 300 },
+        });
+        expect(await windowOf(id)).toBe(60);
+      } finally {
+        await db.shoppingConfig.update({
+          where: { id: 1 },
+          data: { offerAcceptanceWindowMinutes: config.offerAcceptanceWindowMinutes },
+        });
+      }
+    });
+
     it('the CHECK refuses a window under one minute', async () => {
       const request = await makeRequest(loc1, [cat1]);
       await expect(
