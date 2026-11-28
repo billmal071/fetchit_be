@@ -2832,6 +2832,103 @@ suite('shopping repositories (real Postgres)', () => {
       });
     });
 
+    describe('a stale edit (carrying an old updatedAt) never overwrites a newer change', () => {
+      const realAudit = new AuditService(prisma);
+      const service = () => new AdminShoppingConfigService(configRepo, realAudit);
+      const auditRows = () =>
+        db.auditLog.findMany({
+          where: { userId: adminId, action: 'SHOPPING_CONFIG_UPDATED' },
+          orderBy: { createdAt: 'asc' },
+        });
+      beforeEach(async () => {
+        await db.auditLog.deleteMany({ where: { userId: adminId } });
+      });
+      afterAll(async () => {
+        await db.auditLog.deleteMany({ where: { userId: adminId } });
+      });
+
+      it('the lost update: B saves, then A saves from the form A loaded earlier: A gets 409 and writes nothing, not even an audit row', async () => {
+        const loadedByBoth = (await service().get()).updatedAt; // both admins load deliveryFee 1500
+        await service().update(adminId, { deliveryFee: 2000, expectedUpdatedAt: loadedByBoth }); // B
+
+        await expect(
+          service().update(adminId, { deliveryFee: 1800, expectedUpdatedAt: loadedByBoth }), // A, stale
+        ).rejects.toMatchObject({ status: 409, code: 'SHOPPING_CONFIG_STALE' });
+
+        expect((await stored()).deliveryFee).toBe(2000); // B's change is still there
+        const rows = await auditRows();
+        expect(rows).toHaveLength(1); // B's only
+        expect(rows[0].details).toMatchObject({ after: { deliveryFee: 2000 } });
+      });
+
+      it('the current token applies, and the response carries the new token for the next edit', async () => {
+        const first = await service().update(adminId, {
+          deliveryFee: 2000,
+          expectedUpdatedAt: (await service().get()).updatedAt,
+        });
+        expect(first.updatedAt).not.toBe(original.updatedAt.toISOString());
+        const second = await service().update(adminId, {
+          deliveryFee: 2100,
+          expectedUpdatedAt: first.updatedAt,
+        });
+        expect(second.deliveryFee).toBe(2100);
+      });
+
+      it('no token keeps the old behaviour: the edit applies', async () => {
+        await service().update(adminId, { deliveryFee: 2000 });
+        await service().update(adminId, { deliveryFee: 2200 });
+        expect((await stored()).deliveryFee).toBe(2200);
+      });
+
+      it('a stale token is a 409 even when the edit would have been a no-op: the admin view is stale', async () => {
+        const loaded = (await service().get()).updatedAt;
+        await service().update(adminId, { deliveryFee: 2000 });
+        await expect(
+          service().update(adminId, { deliveryFee: 2000, expectedUpdatedAt: loaded }),
+        ).rejects.toMatchObject({ status: 409 });
+        await expect(
+          service().update(adminId, { deliveryFee: 2000, expectedUpdatedAt: loaded }),
+        ).rejects.toMatchObject({ status: 409 });
+      });
+
+      it('the check comes first: a stale AND invalid edit is a 409, nothing is validated or written', async () => {
+        const loaded = (await service().get()).updatedAt;
+        await service().update(adminId, { deliveryFee: 2000 });
+        await expect(
+          service().update(adminId, {
+            minShopperFee: original.maxShopperFee + 1,
+            expectedUpdatedAt: loaded,
+          }),
+        ).rejects.toMatchObject({ status: 409 });
+      });
+
+      it('a token differing by one millisecond is stale; the exact instant is not', async () => {
+        const current = (await stored()).updatedAt;
+        const off = new Date(current.getTime() + 1).toISOString();
+        await expect(
+          service().update(adminId, { deliveryFee: 2000, expectedUpdatedAt: off }),
+        ).rejects.toMatchObject({ status: 409 });
+        await expect(
+          service().update(adminId, {
+            deliveryFee: 2000,
+            expectedUpdatedAt: current.toISOString(),
+          }),
+        ).resolves.toMatchObject({ deliveryFee: 2000 });
+      });
+
+      it('two admins racing with the same token: exactly one wins, the other gets 409', async () => {
+        const loaded = (await service().get()).updatedAt;
+        const results = await Promise.allSettled([
+          service().update(adminId, { deliveryFee: 2000, expectedUpdatedAt: loaded }),
+          service().update(adminId, { deliveryFee: 1800, expectedUpdatedAt: loaded }),
+        ]);
+        expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+        const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+        expect(lost.reason).toMatchObject({ status: 409 });
+        expect(await auditRows()).toHaveLength(1);
+      });
+    });
+
     it('survives deleting the admin: the row keeps its values and updatedBy goes null', async () => {
       const temp = await makeUser('config-admin-temp');
       await configRepo.update(

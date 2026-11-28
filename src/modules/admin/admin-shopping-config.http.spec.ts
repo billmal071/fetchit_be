@@ -227,13 +227,81 @@ describe('/admin/shopping-config (HTTP)', () => {
       const { status, json } = await call('PATCH', 'ADMIN', { minShopperFee: 9000 });
       expect(status).toBe(422);
       expect(JSON.stringify(json)).toContain('must not be more than maxShopperFee');
+      expect(json.details.errors).toEqual([
+        {
+          field: 'minShopperFee',
+          message: 'minShopperFee (9000) must not be more than maxShopperFee (5000)',
+        },
+      ]);
     });
 
     it('422s, not 500, when a database CHECK refuses the write', async () => {
       repo.update.mockRejectedValue(
         new ShoppingConfigConstraintError('shopping_config_fee_bounds'),
       );
-      expect((await call('PATCH', 'ADMIN', { minShopperFee: 9000 })).status).toBe(422);
+      const { status, json } = await call('PATCH', 'ADMIN', { minShopperFee: 9000 });
+      expect(status).toBe(422);
+      // on a real input, not a generic "config" that no form field matches
+      expect(json.details.errors.map((e: { field: string }) => e.field)).toEqual(['minShopperFee']);
+    });
+
+    describe('expectedUpdatedAt', () => {
+      const token = '2026-11-26T10:00:00.000Z';
+
+      it('is passed to the repository as a Date and kept out of the patch', async () => {
+        repo.update.mockResolvedValue(ok);
+        const { status } = await call('PATCH', 'ADMIN', {
+          deliveryFee: 2000,
+          expectedUpdatedAt: token,
+        });
+        expect(status).toBe(200);
+        expect(repo.update.mock.calls[0][0]).toEqual({ deliveryFee: 2000 });
+        expect(repo.update.mock.calls[0][4]).toEqual(new Date(token));
+      });
+
+      it('answers 409 with a stable code, the current updatedAt and nothing written', async () => {
+        repo.update.mockResolvedValue({
+          outcome: 'stale',
+          record: { ...RECORD, updatedAt: new Date('2026-11-27T09:00:00.000Z') },
+        });
+        const { status, json } = await call('PATCH', 'ADMIN', {
+          deliveryFee: 1800,
+          expectedUpdatedAt: token,
+        });
+        expect(status).toBe(409);
+        expect(json).toMatchObject({
+          success: false,
+          statusCode: 409,
+          code: 'SHOPPING_CONFIG_STALE',
+          message:
+            'The shopping configuration was changed by someone else after you loaded it. Reload it and apply your edit again.',
+          details: { currentUpdatedAt: '2026-11-27T09:00:00.000Z' },
+        });
+        expect(audit.log).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['not a date', 'yesterday'],
+        ['a date with no time', '2026-11-26'],
+        ['a time with no zone', '2026-11-26T10:00:00'],
+        ['an impossible date', '2026-13-45T10:00:00.000Z'],
+        ['a number', 1_764_000_000_000],
+        ['null', null],
+        ['an object', {}],
+        ['an empty string', ''],
+      ])('400s for %s, writing nothing', async (_label, value) => {
+        const { status } = await call('PATCH', 'ADMIN', {
+          deliveryFee: 2000,
+          expectedUpdatedAt: value,
+        });
+        expect(status).toBe(400);
+        expect(repo.update).not.toHaveBeenCalled();
+      });
+
+      it('on its own is a 400 (it is not an edit)', async () => {
+        expect((await call('PATCH', 'ADMIN', { expectedUpdatedAt: token })).status).toBe(400);
+        expect(repo.update).not.toHaveBeenCalled();
+      });
     });
   });
 });

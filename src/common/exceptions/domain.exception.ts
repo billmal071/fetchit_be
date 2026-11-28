@@ -145,6 +145,18 @@ export class StaleVerificationSubmissionException extends DomainException {
   }
 }
 
+/** The shopping configuration changed after the admin loaded it; their edit was NOT applied. */
+export class StaleShoppingConfigException extends DomainException {
+  constructor(currentUpdatedAt: string) {
+    super(
+      'The shopping configuration was changed by someone else after you loaded it. Reload it and apply your edit again.',
+      'SHOPPING_CONFIG_STALE',
+      HttpStatus.CONFLICT,
+      { currentUpdatedAt },
+    );
+  }
+}
+
 export class DuplicateApplicationException extends DomainException {
   constructor() {
     super(

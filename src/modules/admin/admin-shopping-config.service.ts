@@ -6,6 +6,7 @@ import {
   SHOPPING_CONFIG_REPOSITORY,
   ShoppingConfigConstraintError,
 } from '@/database/repositories';
+import { StaleShoppingConfigException } from '@common/exceptions/domain.exception';
 import {
   BadRequestException,
   InternalServerException,
@@ -28,6 +29,33 @@ const toResponse = (record: IShoppingConfigRecord): ShoppingConfigResponseDto =>
   updatedAt: record.updatedAt.toISOString(),
   updatedBy: record.updatedBy,
 });
+
+/**
+ * Which form field a violated database CHECK is about, so the error lands on a real input.
+ * A constraint that names one field maps to it; shopping_config_non_negative covers several,
+ * so it maps to the edited field when exactly one of them was sent; anything else (unknown
+ * or truly cross-field) stays 'config'.
+ */
+const NON_NEGATIVE_FIELDS = [
+  'deliveryFee',
+  'serviceChargePercent',
+  'vatPercent',
+  'priceBufferPercent',
+  'offerWindowMinutes',
+] as const;
+const fieldForConstraint = (detail: string, patch: IShoppingConfigPatch): string => {
+  if (detail.includes('shopping_config_fee_bounds')) return 'minShopperFee';
+  if (detail.includes('shopping_config_offer_acceptance_window_positive')) {
+    return 'offerAcceptanceWindowMinutes';
+  }
+  if (detail.includes('shopping_config_accept_window_positive'))
+    return 'shopperAcceptWindowMinutes';
+  if (detail.includes('shopping_config_non_negative')) {
+    const sent = NON_NEGATIVE_FIELDS.filter((field) => patch[field] !== undefined);
+    if (sent.length === 1) return sent[0];
+  }
+  return 'config';
+};
 
 const missing = (): InternalServerException =>
   new InternalServerException('Shopping fee configuration has not been set up');
@@ -53,8 +81,9 @@ export class AdminShoppingConfigService {
   }
 
   async update(adminId: string, dto: UpdateShoppingConfigDto): Promise<ShoppingConfigResponseDto> {
+    const { expectedUpdatedAt, ...fields } = dto;
     const patch: IShoppingConfigPatch = Object.fromEntries(
-      Object.entries(dto).filter(([, value]) => value !== undefined),
+      Object.entries(fields).filter(([, value]) => value !== undefined),
     );
     if (Object.keys(patch).length === 0) {
       throw new BadRequestException('Send at least one field to change');
@@ -65,24 +94,34 @@ export class AdminShoppingConfigService {
       // The audit row is written in the update's own transaction: a change is never
       // committed unaudited, and if the audit insert fails the change rolls back and the
       // error propagates (500), so a retry applies AND audits it.
-      result = await this.config.update(patch, adminId, validateShoppingConfig, (tx, change) =>
-        this.auditService.log(
-          {
-            userId: adminId,
-            action: 'SHOPPING_CONFIG_UPDATED',
-            entity: 'ShoppingConfig',
-            entityId: '1',
-            details: { before: change.before, after: change.after },
-          },
-          tx,
-        ),
+      result = await this.config.update(
+        patch,
+        adminId,
+        validateShoppingConfig,
+        (tx, change) =>
+          this.auditService.log(
+            {
+              userId: adminId,
+              action: 'SHOPPING_CONFIG_UPDATED',
+              entity: 'ShoppingConfig',
+              entityId: '1',
+              details: { before: change.before, after: change.after },
+            },
+            tx,
+          ),
+        expectedUpdatedAt ? new Date(expectedUpdatedAt) : undefined,
       );
     } catch (error) {
       // The merged-result check above is the first line of defence; a database CHECK
       // is the last, and a refusal from it is still the admin's input, not a server fault.
       if (error instanceof ShoppingConfigConstraintError) {
         throw new ValidationException(
-          [{ field: 'config', message: 'The values break a configuration constraint' }],
+          [
+            {
+              field: fieldForConstraint(error.detail, patch),
+              message: 'The values break a configuration constraint',
+            },
+          ],
           'Invalid shopping configuration',
         );
       }
@@ -92,6 +131,8 @@ export class AdminShoppingConfigService {
     switch (result.outcome) {
       case 'missing':
         throw missing();
+      case 'stale':
+        throw new StaleShoppingConfigException(result.record.updatedAt.toISOString());
       case 'invalid':
         throw new ValidationException(result.errors, 'Invalid shopping configuration');
       case 'unchanged':

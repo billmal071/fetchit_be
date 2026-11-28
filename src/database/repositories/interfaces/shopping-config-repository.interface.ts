@@ -45,6 +45,9 @@ export type ShoppingConfigUpdateResult =
   | { outcome: 'unchanged'; record: IShoppingConfigRecord }
   // The merged result broke a rule; nothing was written.
   | { outcome: 'invalid'; errors: IConfigViolation[] }
+  // The row was changed after the caller loaded it (its updatedAt is not the one expected);
+  // nothing was written. `record` is what is stored now.
+  | { outcome: 'stale'; record: IShoppingConfigRecord }
   | { outcome: 'missing' };
 
 /** A database CHECK refused the write (a rule `validate` should have caught first). */
@@ -81,6 +84,11 @@ export interface IShoppingConfigRepository {
    * client: whatever it writes (the audit row) commits with the change, and if it
    * throws, the change is rolled back and the error propagates.
    *
+   * `expectedUpdatedAt`, when given, is an optimistic-lock token: under the same row lock,
+   * if the stored `updatedAt` is not exactly that instant (millisecond precision) nothing
+   * is written and the outcome is 'stale', even for an edit that would have been a no-op
+   * (the caller's view is out of date). Checked before validation. Absent = no check.
+   *
    * Throws ShoppingConfigConstraintError if a database CHECK refuses the write.
    */
   update(
@@ -88,6 +96,7 @@ export interface IShoppingConfigRepository {
     updatedById: string,
     validate: (merged: IShoppingFeeRules) => IConfigViolation[],
     onUpdated?: ShoppingConfigUpdatedHook,
+    expectedUpdatedAt?: Date,
   ): Promise<ShoppingConfigUpdateResult>;
 }
 

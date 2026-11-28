@@ -1,7 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsISO8601,
   IsInt,
   IsNumber,
+  Matches,
   Max,
   Min,
   ValidateIf,
@@ -170,4 +172,22 @@ export class UpdateShoppingConfigDto {
   @Min(1)
   @Max(MAX_WINDOW_MINUTES)
   offerAcceptanceWindowMinutes?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Optimistic-lock token: the `updatedAt` of the configuration as you loaded it (from GET or from the last PATCH response), unchanged. ' +
+      'If the configuration was changed by anyone since, nothing is written and the answer is 409 SHOPPING_CONFIG_STALE (reload and ' +
+      're-apply your edit); that includes an edit that would have changed nothing. Omit it to apply the edit to whatever is stored (the previous behaviour).',
+    example: '2026-11-26T10:00:00.000Z',
+    format: 'date-time',
+  })
+  @RawValue()
+  @ValidateIf((_object, value) => value !== undefined) // absent = no check; null is an error
+  @IsISO8601({ strict: true, strictSeparator: true })
+  // A full instant with an explicit zone, so it cannot be read as local time.
+  @Matches(/T\d{2}:\d{2}.*(Z|[+-]\d{2}:?\d{2})$/i, {
+    message:
+      'expectedUpdatedAt must be an ISO 8601 date-time with a time zone, e.g. 2026-11-26T10:00:00.000Z',
+  })
+  expectedUpdatedAt?: string;
 }

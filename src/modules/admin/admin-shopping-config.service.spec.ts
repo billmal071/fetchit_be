@@ -216,6 +216,75 @@ describe('AdminShoppingConfigService', () => {
       expect(audit.log).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['shopping_config_fee_bounds', { minShopperFee: 9000 }, 'minShopperFee'],
+      [
+        'shopping_config_accept_window_positive',
+        { shopperAcceptWindowMinutes: 0 },
+        'shopperAcceptWindowMinutes',
+      ],
+      [
+        'shopping_config_offer_acceptance_window_positive',
+        { offerAcceptanceWindowMinutes: 0 },
+        'offerAcceptanceWindowMinutes',
+      ],
+      ['shopping_config_non_negative', { vatPercent: -1 }, 'vatPercent'],
+      ['shopping_config_non_negative', { vatPercent: -1, deliveryFee: -1 }, 'config'],
+      ['some_future_constraint', { deliveryFee: 1 }, 'config'],
+    ])(
+      'a violated %s lands on the field %s names, not on a generic "config"',
+      async (name, patch, field) => {
+        repo.update.mockRejectedValue(new ShoppingConfigConstraintError(name));
+        const error = await service.update('admin-1', patch).catch((e) => e);
+        expect(error.status).toBe(422);
+        expect(error.details.errors.map((e: { field: string }) => e.field)).toEqual([field]);
+      },
+    );
+
+    describe('expectedUpdatedAt', () => {
+      const token = '2026-11-26T10:00:00.000Z';
+
+      it('is not part of the patch; it reaches the repository as a Date, as the last argument', async () => {
+        repo.update.mockResolvedValue({
+          outcome: 'updated',
+          before: { deliveryFee: 1500 },
+          after: { deliveryFee: 1800 },
+          record: record({ deliveryFee: 1800 }),
+        });
+        await service.update('admin-1', { deliveryFee: 1800, expectedUpdatedAt: token });
+        const args = repo.update.mock.calls[0];
+        expect(args[0]).toEqual({ deliveryFee: 1800 });
+        expect(args[4]).toEqual(new Date(token));
+      });
+
+      it('without it no check is requested', async () => {
+        repo.update.mockResolvedValue({ outcome: 'unchanged', record: record() });
+        await service.update('admin-1', { deliveryFee: 1500 });
+        expect(repo.update.mock.calls[0][4]).toBeUndefined();
+      });
+
+      it('on its own it is not an edit: 400 before the repository', async () => {
+        await expect(service.update('admin-1', { expectedUpdatedAt: token })).rejects.toMatchObject(
+          { status: 400 },
+        );
+        expect(repo.update).not.toHaveBeenCalled();
+      });
+
+      it('a stale outcome is 409 SHOPPING_CONFIG_STALE with the current updatedAt, auditing nothing', async () => {
+        repo.update.mockResolvedValue({
+          outcome: 'stale',
+          record: record({ updatedAt: new Date('2026-11-27T09:00:00.000Z') }),
+        });
+        const error = await service
+          .update('admin-1', { deliveryFee: 1800, expectedUpdatedAt: token })
+          .catch((e) => e);
+        expect(error.status).toBe(409);
+        expect(error.code).toBe('SHOPPING_CONFIG_STALE');
+        expect(error.details).toEqual({ currentUpdatedAt: '2026-11-27T09:00:00.000Z' });
+        expect(audit.log).not.toHaveBeenCalled();
+      });
+    });
+
     it('does not swallow unrelated errors', async () => {
       repo.update.mockRejectedValue(new Error('connection lost'));
       await expect(service.update('admin-1', { minShopperFee: 700 })).rejects.toThrow(
