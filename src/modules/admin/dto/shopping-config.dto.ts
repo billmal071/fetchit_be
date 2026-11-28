@@ -1,7 +1,41 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsInt, IsNumber, Max, Min, ValidateIf } from 'class-validator';
+import {
+  IsInt,
+  IsNumber,
+  Max,
+  Min,
+  ValidateIf,
+  registerDecorator,
+  ValidationOptions,
+} from 'class-validator';
 import { RawValue } from '@modules/shopping-requests/dto/raw-value';
-import { MAX_FEE, MAX_PERCENT, MAX_WINDOW_MINUTES } from '../admin-shopping-config.validation';
+import {
+  MAX_FEE,
+  MAX_PERCENT,
+  MAX_WINDOW_MINUTES,
+  hasAtMostTwoDecimals,
+} from '../admin-shopping-config.validation';
+
+/**
+ * class-validator's own maxDecimalPlaces reads the text after "." in value.toString(), which
+ * throws (a 500) for exponent forms such as 1e-7. This judges the shortest decimal string
+ * instead, the same rule the shared validator applies, so 1e-7 is a plain 400.
+ */
+function AtMostTwoDecimals(options?: ValidationOptions) {
+  return (target: object, propertyName: string) =>
+    registerDecorator({
+      name: 'atMostTwoDecimals',
+      target: target.constructor,
+      propertyName,
+      options: {
+        message: `${propertyName} must have at most 2 decimal places`,
+        ...options,
+      },
+      validator: {
+        validate: (value: unknown) => typeof value === 'number' && hasAtMostTwoDecimals(value),
+      },
+    });
+}
 
 class UpdatedByDto {
   @ApiProperty() id: string;
@@ -89,7 +123,8 @@ export class UpdateShoppingConfigDto {
   @percent('0 to 100, at most two decimal places (7.5 means 7.5%).')
   @RawValue()
   @ValidateIf((_object, value) => value !== undefined) // absent = leave alone; null is an error
-  @IsNumber({ maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false })
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @AtMostTwoDecimals()
   @Min(0)
   @Max(MAX_PERCENT)
   serviceChargePercent?: number;
@@ -97,7 +132,8 @@ export class UpdateShoppingConfigDto {
   @percent('0 to 100, at most two decimal places.')
   @RawValue()
   @ValidateIf((_object, value) => value !== undefined) // absent = leave alone; null is an error
-  @IsNumber({ maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false })
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @AtMostTwoDecimals()
   @Min(0)
   @Max(MAX_PERCENT)
   vatPercent?: number;
@@ -105,7 +141,8 @@ export class UpdateShoppingConfigDto {
   @percent('0 to 100, at most two decimal places.')
   @RawValue()
   @ValidateIf((_object, value) => value !== undefined) // absent = leave alone; null is an error
-  @IsNumber({ maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false })
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @AtMostTwoDecimals()
   @Min(0)
   @Max(MAX_PERCENT)
   priceBufferPercent?: number;

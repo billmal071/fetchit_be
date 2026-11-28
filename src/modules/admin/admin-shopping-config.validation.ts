@@ -12,7 +12,8 @@ export const MAX_WINDOW_MINUTES = 60 * 24 * 30;
  * column is Decimal(5,2), which would silently round anything finer and break the
  * repository's diff and no-op contracts. Exponent forms (1e-7) never match.
  */
-const hasAtMostTwoDecimals = (value: number): boolean => /^\d+(\.\d{1,2})?$/.test(String(value));
+export const hasAtMostTwoDecimals = (value: number): boolean =>
+  /^\d+(\.\d{1,2})?$/.test(String(value));
 
 const FEE_FIELDS = ['minShopperFee', 'maxShopperFee', 'deliveryFee'] as const;
 const PERCENT_FIELDS = ['serviceChargePercent', 'vatPercent', 'priceBufferPercent'] as const;
