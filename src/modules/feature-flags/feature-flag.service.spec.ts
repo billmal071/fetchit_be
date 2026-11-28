@@ -129,6 +129,26 @@ describe('FeatureFlagService', () => {
       expect(repo.list).toHaveBeenCalledTimes(2);
     });
 
+    it('measures the TTL from when the read STARTED, so a slow read cannot keep an old value for longer than the TTL', async () => {
+      let release!: () => void;
+      repo.list.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve([row(KEY)]);
+          }),
+      );
+      const first = service.isEnabledFor(KEY, UserRole.CUSTOMER);
+      jest.advanceTimersByTime(FEATURE_FLAG_CACHE_TTL_MS - 1000); // the read is slow: 9 s
+      release();
+      await first;
+      expect(repo.list).toHaveBeenCalledTimes(1);
+
+      // 2 s later the snapshot is 11 s old by when its data was read, so it must be re-read
+      jest.advanceTimersByTime(2000);
+      await service.isEnabledFor(KEY, UserRole.CUSTOMER);
+      expect(repo.list).toHaveBeenCalledTimes(2);
+    });
+
     it('has a short TTL (10 s)', () => {
       expect(FEATURE_FLAG_CACHE_TTL_MS).toBe(10_000);
     });

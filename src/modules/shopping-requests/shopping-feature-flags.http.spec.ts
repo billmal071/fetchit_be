@@ -53,6 +53,10 @@ const empty = {
   listForShopper: jest.fn(async () => ({ rows: [], total: 0 })),
   findMatchingForShopper: jest.fn(async () => ({ rows: [], total: 0 })),
   findOwnedByShopper: jest.fn(async () => null),
+  findReadableByShopper: jest.fn(async () => null),
+  findCoveredByShopper: jest.fn(async () => null),
+  withdraw: jest.fn(async () => ({ outcome: 'not_found' })),
+  cancelOrder: jest.fn(async () => ({ outcome: 'not_found' })),
   findOwnedByCustomer: jest.fn(async () => null),
   cancel: jest.fn(async () => ({ outcome: 'not_found' })),
   acceptOffer: jest.fn(async () => ({ outcome: 'not_found' })),
@@ -201,6 +205,9 @@ describe('feature-flag gating: shopping controllers (HTTP)', () => {
   };
   const disabled = (r: { status: number; json: any }): boolean =>
     r.status === 404 && r.json?.code === 'FEATURE_DISABLED';
+  // An ENABLED route answers from the empty fixtures: never a guard refusal or a server error.
+  const handled = (r: { status: number; json: any }): boolean =>
+    !disabled(r) && [200, 400, 404].includes(r.status);
 
   beforeAll(async () => {
     app = await NestFactory.create<NestExpressApplication>(TestAppModule, { logger: false });
@@ -255,27 +262,29 @@ describe('feature-flag gating: shopping controllers (HTTP)', () => {
       async (role, method, path, body) => {
         const result = await call(role, method, path, body);
         expect(disabled(result)).toBe(false);
-        expect(result.status).not.toBe(401);
+        // what the empty fixtures answer: 200 for lists, 400 for the empty create body, 404 for an
+        // unknown id. A 401/403 (guard) or any 5xx (stub gap, crash) is a regression, not a pass.
+        expect([200, 400, 404]).toContain(result.status);
       },
     );
 
     it('turning the flag off in the table, then on again, is seen on the very next call after invalidation', async () => {
       const [role, method, path, body] = routes[0];
-      expect(disabled(await call(role, method, path, body))).toBe(false);
+      expect(handled(await call(role, method, path, body))).toBe(true);
       setFlags({ [flag]: { enabled: false } });
       expect(disabled(await call(role, method, path, body))).toBe(true);
       setFlags({});
-      expect(disabled(await call(role, method, path, body))).toBe(false);
+      expect(handled(await call(role, method, path, body))).toBe(true);
     });
   });
 
   describe('a role-restricted flag', () => {
     it('lets only the listed roles through; the others get 404 FEATURE_DISABLED', async () => {
       setFlags({ shopper_marketplace: { allowedRoles: [UserRole.PERSONAL_SHOPPER] } });
-      expect(disabled(await call('PERSONAL_SHOPPER', 'GET', '/shopper/requests'))).toBe(false);
+      expect(handled(await call('PERSONAL_SHOPPER', 'GET', '/shopper/requests'))).toBe(true);
       expect(disabled(await call('CUSTOMER', 'GET', '/shopping-requests'))).toBe(true);
       // the other flags are unaffected
-      expect(disabled(await call('CUSTOMER', 'GET', '/shopping-orders'))).toBe(false);
+      expect(handled(await call('CUSTOMER', 'GET', '/shopping-orders'))).toBe(true);
     });
   });
 
@@ -283,12 +292,12 @@ describe('feature-flag gating: shopping controllers (HTTP)', () => {
     it('the accept route follows shopper_orders, NOT shopper_marketplace', async () => {
       const accept = `/shopping-requests/${ID}/offers/${OFFER}/accept`;
       setFlags({ shopper_marketplace: { enabled: false } });
-      expect(disabled(await call('CUSTOMER', 'POST', accept))).toBe(false);
+      expect(handled(await call('CUSTOMER', 'POST', accept))).toBe(true);
       expect(disabled(await call('CUSTOMER', 'GET', '/shopping-requests'))).toBe(true);
 
       setFlags({ shopper_orders: { enabled: false } });
       expect(disabled(await call('CUSTOMER', 'POST', accept))).toBe(true);
-      expect(disabled(await call('CUSTOMER', 'GET', '/shopping-requests'))).toBe(false);
+      expect(handled(await call('CUSTOMER', 'GET', '/shopping-requests'))).toBe(true);
     });
 
     it('ADMIN is let past the flag, and is then stopped by the role guard like on any customer route', async () => {

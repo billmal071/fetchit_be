@@ -88,11 +88,14 @@ export class FeatureFlagService {
 
   private async refresh(): Promise<Snapshot | null> {
     const generation = this.generation;
+    // Stamped BEFORE the read: a read that began before an update committed may carry the old
+    // row, and the snapshot must expire TTL after its data was read, not after the read ended.
+    const loadedAt = Date.now();
     try {
       const rows = await this.repository.list();
       const flags: Snapshot = new Map(rows.map((row) => [row.key, row]));
       if (generation === this.generation) {
-        this.cache = { loadedAt: Date.now(), flags };
+        this.cache = { loadedAt, flags };
         this.inflight = null;
       }
       return flags;
