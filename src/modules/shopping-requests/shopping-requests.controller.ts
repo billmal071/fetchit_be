@@ -1,4 +1,15 @@
-import { Body, Controller, Delete, Get, HttpStatus, Param, Post, Query, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpStatus,
+  Param,
+  Post,
+  Query,
+  Res,
+  SetMetadata,
+} from '@nestjs/common';
 import type { Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
@@ -22,12 +33,16 @@ import {
 import { ParseUUIDPipe } from '@/common/pipes';
 import { IRequestUser } from '@common/interfaces';
 import type { IMeta } from '@common/interfaces';
-import { SUCCESS_MESSAGES } from '@common/constants';
+import { FEATURE_FLAGS, SUCCESS_MESSAGES } from '@common/constants';
+import { RequireFeature } from '@modules/feature-flags/require-feature.decorator';
+import { FEATURE_FLAG_METADATA } from '@modules/feature-flags/feature-flag.metadata';
 
 @ApiTags('Shopping Requests')
 @ApiBearerAuth()
 @Controller('shopping-requests')
 @Roles(UserRole.CUSTOMER)
+// Class level, so a route added later is gated too; accepting an offer overrides it below.
+@RequireFeature(FEATURE_FLAGS.SHOPPER_MARKETPLACE)
 export class ShoppingRequestsController {
   constructor(
     private readonly service: ShoppingRequestsService,
@@ -105,6 +120,9 @@ export class ShoppingRequestsController {
   }
 
   @Post(':id/offers/:offerId/accept')
+  // Accepting is the first step of an ORDER, so it follows the orders flag, not the marketplace one.
+  // Overrides the class flag: accepting an offer creates an order. The class-level guard evaluates it.
+  @SetMetadata(FEATURE_FLAG_METADATA, FEATURE_FLAGS.SHOPPER_ORDERS)
   @ApiOperation({
     summary: 'Accept an offer',
     description:
