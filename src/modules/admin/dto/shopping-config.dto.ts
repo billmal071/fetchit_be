@@ -19,6 +19,28 @@ import {
 } from '../admin-shopping-config.validation';
 
 /**
+ * The stale check compares `new Date(value)` with the stored instant, so a token the native
+ * parser cannot read (comma fractions, the basic form 20261126T10:00:00Z, ordinal and week dates,
+ * which @IsISO8601 accepts) would be a permanent, misleading 409. Require what Date can parse.
+ */
+function IsParsableInstant(options?: ValidationOptions) {
+  return (target: object, propertyName: string) =>
+    registerDecorator({
+      name: 'isParsableInstant',
+      target: target.constructor,
+      propertyName,
+      options: {
+        message: `${propertyName} must be an ISO 8601 date-time in the extended form, e.g. 2026-11-26T10:00:00.000Z`,
+        ...options,
+      },
+      validator: {
+        validate: (value: unknown) =>
+          typeof value === 'string' && !Number.isNaN(new Date(value).getTime()),
+      },
+    });
+}
+
+/**
  * class-validator's own maxDecimalPlaces reads the text after "." in value.toString(), which
  * throws (a 500) for exponent forms such as 1e-7. This judges the shortest decimal string
  * instead, the same rule the shared validator applies, so 1e-7 is a plain 400.
@@ -194,5 +216,6 @@ export class UpdateShoppingConfigDto {
   @Matches(/^[^,]*$/, {
     message: 'expectedUpdatedAt must use a point, not a comma, before the fraction of a second',
   })
+  @IsParsableInstant()
   expectedUpdatedAt?: string;
 }

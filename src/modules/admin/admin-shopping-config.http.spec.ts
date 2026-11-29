@@ -291,6 +291,10 @@ describe('/admin/shopping-config (HTTP)', () => {
         ['an empty string', ''],
         ['a comma as the fraction separator', '2026-11-26T10:00:00,000Z'],
         ['a comma fraction with an offset', '2026-11-26T10:00:00,5+01:00'],
+        ['the basic ISO form (no dashes in the date)', '20261126T10:00:00Z'],
+        ['the basic ISO form with an offset', '20261126T10:00:00+01:00'],
+        ['an ordinal date', '2026-330T10:00:00Z'],
+        ['a week date', '2026-W48-5T10:00:00Z'],
       ])('400s for %s, writing nothing', async (_label, value) => {
         const { status } = await call('PATCH', 'ADMIN', {
           deliveryFee: 2000,
