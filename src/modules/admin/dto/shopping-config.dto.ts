@@ -189,5 +189,10 @@ export class UpdateShoppingConfigDto {
     message:
       'expectedUpdatedAt must be an ISO 8601 date-time with a time zone, e.g. 2026-11-26T10:00:00.000Z',
   })
+  // ISO 8601 allows a comma as the fraction separator, which `new Date()` cannot read: it would
+  // become an Invalid Date and a permanent, misleading 409. Accept the point form only.
+  @Matches(/^[^,]*$/, {
+    message: 'expectedUpdatedAt must use a point, not a comma, before the fraction of a second',
+  })
   expectedUpdatedAt?: string;
 }

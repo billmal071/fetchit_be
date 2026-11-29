@@ -2916,6 +2916,25 @@ suite('shopping repositories (real Postgres)', () => {
         ).resolves.toMatchObject({ deliveryFee: 2000 });
       });
 
+      it('every effective edit moves the token strictly forward, even when the stored one is not behind the clock', async () => {
+        // Same-millisecond writes cannot be forced (the engine stamps @updatedAt itself), but they
+        // are the case where the stamp does not move. A stored token AHEAD of the clock is the same
+        // condition made deterministic: the new token must still be strictly greater.
+        const ahead = new Date(Date.now() + 3_600_000);
+        await db.shoppingConfig.update({ where: { id: 1 }, data: { updatedAt: ahead } });
+        const loadedByBoth = (await service().get()).updatedAt;
+        const first = await service().update(adminId, {
+          deliveryFee: 2000,
+          expectedUpdatedAt: loadedByBoth,
+        });
+        expect(new Date(first.updatedAt).getTime()).toBeGreaterThan(ahead.getTime());
+        // B still holds the token A loaded before the first edit: refused, nothing overwritten
+        await expect(
+          service().update(adminId, { deliveryFee: 1800, expectedUpdatedAt: loadedByBoth }),
+        ).rejects.toMatchObject({ status: 409 });
+        expect((await service().get()).deliveryFee).toBe(2000);
+      });
+
       it('two admins racing with the same token: exactly one wins, the other gets 409', async () => {
         const loaded = (await service().get()).updatedAt;
         const results = await Promise.allSettled([

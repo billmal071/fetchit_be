@@ -289,6 +289,8 @@ describe('/admin/shopping-config (HTTP)', () => {
         ['null', null],
         ['an object', {}],
         ['an empty string', ''],
+        ['a comma as the fraction separator', '2026-11-26T10:00:00,000Z'],
+        ['a comma fraction with an offset', '2026-11-26T10:00:00,5+01:00'],
       ])('400s for %s, writing nothing', async (_label, value) => {
         const { status } = await call('PATCH', 'ADMIN', {
           deliveryFee: 2000,

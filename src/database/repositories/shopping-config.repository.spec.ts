@@ -106,7 +106,7 @@ describe('ShoppingConfigRepository', () => {
       expect(tx.shoppingConfig.update).toHaveBeenCalledTimes(1);
       expect(tx.shoppingConfig.update).toHaveBeenCalledWith({
         where: { id: 1 },
-        data: { deliveryFee: 2000, updatedById: 'admin-1' },
+        data: { deliveryFee: 2000, updatedById: 'admin-1', updatedAt: expect.any(Date) },
         include: { updatedBy: { select: { id: true, username: true } } },
       });
       expect(result).toMatchObject({

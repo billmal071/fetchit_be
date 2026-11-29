@@ -136,7 +136,14 @@ export class ShoppingConfigRepository implements IShoppingConfigRepository {
 
         const updated = await tx.shoppingConfig.update({
           where: { id: 1 },
-          data: { ...after, updatedById },
+          // The token must move on EVERY effective write. The engine's own @updatedAt stamp can
+          // repeat within one millisecond (or trail a stored value), so set it here, strictly
+          // after the stored one, under the lock.
+          data: {
+            ...after,
+            updatedById,
+            updatedAt: new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)),
+          },
           include: WITH_EDITOR,
         });
         await onUpdated?.(tx, { before, after });
