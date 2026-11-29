@@ -1,7 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsISO8601,
   IsInt,
   IsNumber,
+  Matches,
   Max,
   Min,
   ValidateIf,
@@ -15,6 +17,28 @@ import {
   MAX_WINDOW_MINUTES,
   hasAtMostTwoDecimals,
 } from '../admin-shopping-config.validation';
+
+/**
+ * The stale check compares `new Date(value)` with the stored instant, so a token the native
+ * parser cannot read (comma fractions, the basic form 20261126T10:00:00Z, ordinal and week dates,
+ * which @IsISO8601 accepts) would be a permanent, misleading 409. Require what Date can parse.
+ */
+function IsParsableInstant(options?: ValidationOptions) {
+  return (target: object, propertyName: string) =>
+    registerDecorator({
+      name: 'isParsableInstant',
+      target: target.constructor,
+      propertyName,
+      options: {
+        message: `${propertyName} must be an ISO 8601 date-time in the extended form, e.g. 2026-11-26T10:00:00.000Z`,
+        ...options,
+      },
+      validator: {
+        validate: (value: unknown) =>
+          typeof value === 'string' && !Number.isNaN(new Date(value).getTime()),
+      },
+    });
+}
 
 /**
  * class-validator's own maxDecimalPlaces reads the text after "." in value.toString(), which
@@ -170,4 +194,28 @@ export class UpdateShoppingConfigDto {
   @Min(1)
   @Max(MAX_WINDOW_MINUTES)
   offerAcceptanceWindowMinutes?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Optimistic-lock token: the `updatedAt` of the configuration as you loaded it (from GET or from the last PATCH response), unchanged. ' +
+      'If the configuration was changed by anyone since, nothing is written and the answer is 409 SHOPPING_CONFIG_STALE (reload and ' +
+      're-apply your edit); that includes an edit that would have changed nothing. Omit it to apply the edit to whatever is stored (the previous behaviour).',
+    example: '2026-11-26T10:00:00.000Z',
+    format: 'date-time',
+  })
+  @RawValue()
+  @ValidateIf((_object, value) => value !== undefined) // absent = no check; null is an error
+  @IsISO8601({ strict: true, strictSeparator: true })
+  // A full instant with an explicit zone, so it cannot be read as local time.
+  @Matches(/T\d{2}:\d{2}.*(Z|[+-]\d{2}:?\d{2})$/i, {
+    message:
+      'expectedUpdatedAt must be an ISO 8601 date-time with a time zone, e.g. 2026-11-26T10:00:00.000Z',
+  })
+  // ISO 8601 allows a comma as the fraction separator, which `new Date()` cannot read: it would
+  // become an Invalid Date and a permanent, misleading 409. Accept the point form only.
+  @Matches(/^[^,]*$/, {
+    message: 'expectedUpdatedAt must use a point, not a comma, before the fraction of a second',
+  })
+  @IsParsableInstant()
+  expectedUpdatedAt?: string;
 }

@@ -98,6 +98,7 @@ export class ShoppingConfigRepository implements IShoppingConfigRepository {
     updatedById: string,
     validate: (merged: IShoppingFeeRules) => IConfigViolation[],
     onUpdated?: ShoppingConfigUpdatedHook,
+    expectedUpdatedAt?: Date,
   ): Promise<ShoppingConfigUpdateResult> {
     try {
       return await this.prisma.$transaction(async (tx): Promise<ShoppingConfigUpdateResult> => {
@@ -107,6 +108,11 @@ export class ShoppingConfigRepository implements IShoppingConfigRepository {
         const row = await tx.shoppingConfig.findUnique({ where: { id: 1 }, include: WITH_EDITOR });
         if (!row) {
           return { outcome: 'missing' };
+        }
+
+        // Under the lock, so two admins racing with the same token cannot both pass it.
+        if (expectedUpdatedAt && row.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+          return { outcome: 'stale', record: toRecord(row) };
         }
 
         const current = toRules(row);
@@ -130,7 +136,14 @@ export class ShoppingConfigRepository implements IShoppingConfigRepository {
 
         const updated = await tx.shoppingConfig.update({
           where: { id: 1 },
-          data: { ...after, updatedById },
+          // The token must move on EVERY effective write. The engine's own @updatedAt stamp can
+          // repeat within one millisecond (or trail a stored value), so set it here, strictly
+          // after the stored one, under the lock.
+          data: {
+            ...after,
+            updatedById,
+            updatedAt: new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)),
+          },
           include: WITH_EDITOR,
         });
         await onUpdated?.(tx, { before, after });

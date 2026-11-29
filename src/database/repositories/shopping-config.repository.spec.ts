@@ -106,7 +106,7 @@ describe('ShoppingConfigRepository', () => {
       expect(tx.shoppingConfig.update).toHaveBeenCalledTimes(1);
       expect(tx.shoppingConfig.update).toHaveBeenCalledWith({
         where: { id: 1 },
-        data: { deliveryFee: 2000, updatedById: 'admin-1' },
+        data: { deliveryFee: 2000, updatedById: 'admin-1', updatedAt: expect.any(Date) },
         include: { updatedBy: { select: { id: true, username: true } } },
       });
       expect(result).toMatchObject({
@@ -134,6 +134,66 @@ describe('ShoppingConfigRepository', () => {
         errors,
       });
       expect(tx.shoppingConfig.update).not.toHaveBeenCalled();
+    });
+
+    describe('expectedUpdatedAt (optimistic lock)', () => {
+      const stored = ROW.updatedAt;
+      const validate = jest.fn(() => []);
+
+      it('is stale, writing nothing and not even validating, when the stored updatedAt differs', async () => {
+        const { tx, repo } = make();
+        const result = await repo.update(
+          { deliveryFee: 1800 },
+          'admin-1',
+          validate,
+          undefined,
+          new Date(stored.getTime() - 1),
+        );
+        expect(result).toMatchObject({ outcome: 'stale', record: { deliveryFee: 1500 } });
+        expect(tx.shoppingConfig.update).not.toHaveBeenCalled();
+        expect(validate).not.toHaveBeenCalled();
+      });
+
+      it('is stale for an edit that would have been a no-op, and never runs the hook', async () => {
+        const { tx, repo } = make();
+        const hook = jest.fn();
+        const result = await repo.update(
+          { deliveryFee: 1500 },
+          'admin-1',
+          validate,
+          hook,
+          new Date(stored.getTime() + 1),
+        );
+        expect(result.outcome).toBe('stale');
+        expect(hook).not.toHaveBeenCalled();
+        expect(tx.shoppingConfig.update).not.toHaveBeenCalled();
+      });
+
+      it('applies when it is exactly the stored instant (a different Date object, same millisecond)', async () => {
+        const { tx, repo } = make();
+        const result = await repo.update(
+          { deliveryFee: 1800 },
+          'admin-1',
+          validate,
+          undefined,
+          new Date(stored.toISOString()),
+        );
+        expect(result.outcome).toBe('updated');
+        expect(tx.shoppingConfig.update).toHaveBeenCalled();
+      });
+
+      it('is checked under the lock, after the row is read', async () => {
+        const { tx, repo } = make();
+        await repo.update({ deliveryFee: 1800 }, 'a', validate, undefined, new Date(0));
+        expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+          tx.shoppingConfig.findUnique.mock.invocationCallOrder[0],
+        );
+      });
+
+      it('absent means no check', async () => {
+        const { repo } = make();
+        expect((await repo.update({ deliveryFee: 1800 }, 'a', validate)).outcome).toBe('updated');
+      });
     });
 
     it('reports a missing row', async () => {
