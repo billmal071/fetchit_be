@@ -1,4 +1,15 @@
-import { Body, Controller, Delete, Get, HttpStatus, Param, Post, Query, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpStatus,
+  Param,
+  Post,
+  Query,
+  Res,
+  SetMetadata,
+} from '@nestjs/common';
 import type { Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
@@ -24,11 +35,14 @@ import { IRequestUser } from '@common/interfaces';
 import type { IMeta } from '@common/interfaces';
 import { FEATURE_FLAGS, SUCCESS_MESSAGES } from '@common/constants';
 import { RequireFeature } from '@modules/feature-flags/require-feature.decorator';
+import { FEATURE_FLAG_METADATA } from '@modules/feature-flags/feature-flag.metadata';
 
 @ApiTags('Shopping Requests')
 @ApiBearerAuth()
 @Controller('shopping-requests')
 @Roles(UserRole.CUSTOMER)
+// Class level, so a route added later is gated too; accepting an offer overrides it below.
+@RequireFeature(FEATURE_FLAGS.SHOPPER_MARKETPLACE)
 export class ShoppingRequestsController {
   constructor(
     private readonly service: ShoppingRequestsService,
@@ -36,7 +50,6 @@ export class ShoppingRequestsController {
   ) {}
 
   @Post()
-  @RequireFeature(FEATURE_FLAGS.SHOPPER_MARKETPLACE)
   @ApiOperation({
     summary: 'Create a shopping request',
     description:
@@ -57,7 +70,6 @@ export class ShoppingRequestsController {
   }
 
   @Get()
-  @RequireFeature(FEATURE_FLAGS.SHOPPER_MARKETPLACE)
   @ApiOperation({ summary: 'List your shopping requests', description: 'Newest first.' })
   @ApiPaginatedResponse(ShoppingRequestResponseDto)
   @ApiErrorResponses()
@@ -70,7 +82,6 @@ export class ShoppingRequestsController {
   }
 
   @Get(':id')
-  @RequireFeature(FEATURE_FLAGS.SHOPPER_MARKETPLACE)
   @ApiOperation({
     summary: 'Get one of your shopping requests',
     description:
@@ -90,7 +101,6 @@ export class ShoppingRequestsController {
   }
 
   @Delete(':id')
-  @RequireFeature(FEATURE_FLAGS.SHOPPER_MARKETPLACE)
   @ApiOperation({
     summary: 'Cancel a shopping request',
     description:
@@ -111,7 +121,8 @@ export class ShoppingRequestsController {
 
   @Post(':id/offers/:offerId/accept')
   // Accepting is the first step of an ORDER, so it follows the orders flag, not the marketplace one.
-  @RequireFeature(FEATURE_FLAGS.SHOPPER_ORDERS)
+  // Overrides the class flag: accepting an offer creates an order. The class-level guard evaluates it.
+  @SetMetadata(FEATURE_FLAG_METADATA, FEATURE_FLAGS.SHOPPER_ORDERS)
   @ApiOperation({
     summary: 'Accept an offer',
     description:

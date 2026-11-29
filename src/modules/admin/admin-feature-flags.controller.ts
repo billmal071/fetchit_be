@@ -33,8 +33,9 @@ export class AdminFeatureFlagsController {
   @ApiOperation({
     summary: 'Turn a feature flag on or off, or limit it to some roles',
     description:
-      'Send enabled, allowedRoles, or both. ADMIN always passes every flag, so staff can test a ' +
-      'feature that is off. A gated route answers 404 FEATURE_DISABLED to anyone it is off for. The ' +
+      'Send enabled, allowedRoles, or both. The flag check always lets an ADMIN through, but the ' +
+      'gated shopping and handyman routes are role-restricted to non-admin roles, so an ADMIN ' +
+      'still gets 403 there. A gated route answers 404 FEATURE_DISABLED to anyone it is off for. The ' +
       'change is visible at once on the server process that handled it and within 10 seconds on ' +
       'any other. 404 for a key that is not a known flag. Nothing is written (and nothing audited) ' +
       'when the values are already the stored ones.',

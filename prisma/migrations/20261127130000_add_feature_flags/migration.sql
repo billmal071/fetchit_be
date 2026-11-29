@@ -25,7 +25,7 @@ INSERT INTO "feature_flags" ("key", "enabled", "allowed_roles", "description", "
      'Personal-shopper marketplace: customers create shopping requests; shoppers browse requests, preview and submit offers, and manage their offers.',
      CURRENT_TIMESTAMP),
     ('shopper_orders', true, '{}',
-     'Personal-shopper orders: accepting an offer, the order screens and actions for customers and shoppers, order cancel and the accept timeout.',
+     'Personal-shopper orders: accepting an offer, the order screens and actions for customers and shoppers, order cancel. Turning it off does not stop the background accept timeout.',
      CURRENT_TIMESTAMP),
     ('handyman_application_flows', true, '{}',
      'Handyman application flows: withdrawing a job application and cancelling an assigned job.',

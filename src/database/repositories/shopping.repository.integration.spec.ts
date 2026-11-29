@@ -2861,6 +2861,9 @@ suite('shopping repositories (real Postgres)', () => {
 
     beforeAll(async () => {
       adminId = await makeUser('flag-admin');
+      // Start from the seeded state (every flag on, no role list) whatever a previous run left in
+      // a reused database, then snapshot THAT, so every test below begins from the same rows.
+      await db.featureFlag.updateMany({ data: { enabled: true, allowedRoles: [] } });
       original = await db.featureFlag.findMany({ orderBy: { key: 'asc' } });
     });
     beforeEach(() => {

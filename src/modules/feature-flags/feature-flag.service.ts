@@ -30,8 +30,9 @@ export class FeatureFlagService {
   ) {}
 
   /**
-   * Whether `key` is on for a caller with `role`. ADMIN always passes (staff can test a
-   * flag that is off). Otherwise the flag must be enabled and either list no roles
+   * Whether `key` is on for a caller with `role`. ADMIN always passes this check. Note that every
+   * gated route also carries a non-admin @Roles, which answers an ADMIN with 403 before this
+   * runs, so today the bypass only matters on a route an ADMIN may call. Otherwise the flag must be enabled and either list no roles
    * (everyone) or list this one. A key with no row fails CLOSED.
    */
   async isEnabledFor(key: FeatureFlagKey, role: string): Promise<boolean> {
