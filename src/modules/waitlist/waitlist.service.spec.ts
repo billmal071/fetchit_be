@@ -284,5 +284,16 @@ describe('WaitlistService', () => {
         orderBy: { email: 'asc' },
       });
     });
+
+    it('should fall back to createdAt when sortBy is not an allowed field', async () => {
+      waitlistRepository.findAll.mockResolvedValue([]);
+      waitlistRepository.count.mockResolvedValue(0);
+
+      await service.findAll(Object.assign(new PaginationDto(), { sortBy: 'foo' }));
+
+      expect(waitlistRepository.findAll).toHaveBeenCalledWith(
+        expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
+      );
+    });
   });
 });

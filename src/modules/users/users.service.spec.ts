@@ -140,6 +140,36 @@ describe('UsersService', () => {
       });
     });
 
+    it('should fall back to createdAt when sortBy is not an allowed field', async () => {
+      userRepository.findAll.mockResolvedValue([]);
+      userRepository.count.mockResolvedValue(0);
+
+      await service.findAll(Object.assign(new PaginationDto(), { sortBy: 'foo' }));
+      await service.findAll(Object.assign(new PaginationDto(), { sortBy: 'password' }));
+
+      expect(userRepository.findAll).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
+      );
+      expect(userRepository.findAll).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
+      );
+    });
+
+    it('should honour an allowed sortBy', async () => {
+      userRepository.findAll.mockResolvedValue([]);
+      userRepository.count.mockResolvedValue(0);
+
+      await service.findAll(
+        Object.assign(new PaginationDto(), { sortBy: 'email', sortOrder: 'ASC' as const }),
+      );
+
+      expect(userRepository.findAll).toHaveBeenCalledWith(
+        expect.objectContaining({ orderBy: { email: 'asc' } }),
+      );
+    });
+
     it('should apply default pagination when no params given', async () => {
       userRepository.findAll.mockResolvedValue([]);
       userRepository.count.mockResolvedValue(0);

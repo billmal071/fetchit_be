@@ -8,12 +8,16 @@ import helmet from 'helmet';
 import compression from 'compression';
 import { AppModule } from './app.module';
 import { IAppConfig, ISwaggerConfig } from '@/config';
-import { parseCorsOrigins } from '@common/utils';
+import { parseCorsOrigins, parseTrustProxy } from '@common/utils';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,
   });
+
+  // Behind nginx every request arrives from 127.0.0.1; trusting it makes
+  // req.ip / req.ips (rate limiter, request log) use the real client address.
+  app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY || 'loopback'));
 
   // Request body size limits
   app.useBodyParser('json', { limit: '10kb' });

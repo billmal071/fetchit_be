@@ -47,7 +47,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         }
       }
     } else if (exception instanceof Error) {
-      message = exception.message;
+      // Full detail stays in the server log; clients get the generic message
+      // (e.g. Prisma validation errors name models and fields).
       this.logger.error(`Unhandled exception: ${exception.message}`, exception.stack);
     }
 
