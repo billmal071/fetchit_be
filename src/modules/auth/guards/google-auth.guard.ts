@@ -1,27 +1,21 @@
-import { Injectable, ExecutionContext } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import { Response } from 'express';
-import { OAuthService } from '../services/oauth.service';
 
 @Injectable()
 export class GoogleAuthGuard extends AuthGuard('google') {
-  constructor(private readonly oauthService: OAuthService) {
-    super();
-  }
+  private readonly logger = new Logger(GoogleAuthGuard.name);
 
-  async canActivate(context: ExecutionContext): Promise<boolean> {
-    try {
-      return (await super.canActivate(context)) as boolean;
-    } catch (error) {
-      // e.g. Google profile with a missing/unverified email: send the browser
-      // to the frontend error page instead of a raw JSON 401.
-      const res = context.switchToHttp().getResponse<Response>();
-      res.redirect(
-        this.oauthService.getFrontendErrorUrl(
-          error instanceof Error ? error.message : 'OAuth authentication failed',
-        ),
+  // Don't throw (and don't write to the response) when authentication fails
+  // (denied consent, reused code, missing/unverified Google email). Leave
+  // request.user empty and let the callback handler redirect to the frontend
+  // error page, so exactly one response is written.
+  handleRequest<TUser = unknown>(err: unknown, user: TUser | false | null): TUser {
+    if (err || !user) {
+      this.logger.warn(
+        `Google authentication failed: ${err instanceof Error ? err.message : 'no user'}`,
       );
-      return false;
+      return null as TUser;
     }
+    return user;
   }
 }

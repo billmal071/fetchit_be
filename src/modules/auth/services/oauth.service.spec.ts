@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { OAuthService, IGoogleUser } from './oauth.service';
 import { UsersService } from '@/modules/users/users.service';
 import { PrismaService } from '@/database/prisma.service';
+import { Prisma } from '@prisma/client';
 import { EmailService } from '@/jobs/services';
 import { REFRESH_SESSION_REPOSITORY } from '@/database/repositories';
 
@@ -227,6 +228,74 @@ describe('OAuthService', () => {
         'This account is not active',
       );
       expect(refreshSessionRepo.create).not.toHaveBeenCalled();
+    });
+
+    const collision = (): Prisma.PrismaClientKnownRequestError =>
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: 'test',
+      });
+
+    describe('username generation', () => {
+      const setupUnverifiedLink = (): void => {
+        const unverified = { ...mockUser, status: 'PENDING', emailVerified: false };
+        usersService.findByGoogleId.mockResolvedValue(null);
+        usersService.findByEmail.mockResolvedValue(unverified);
+        tx.user.updateMany.mockResolvedValue({ count: 1 });
+        tx.user.findUniqueOrThrow.mockResolvedValue({ ...unverified, status: 'ACTIVE' });
+      };
+
+      it('retries the link transaction with a new username on a P2002 collision', async () => {
+        setupUnverifiedLink();
+        (prisma.$transaction as unknown as jest.Mock)
+          .mockRejectedValueOnce(collision())
+          .mockImplementation((cb) => cb(tx));
+
+        await service.handleGoogleLogin(mockGoogleUser);
+
+        expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+        expect(tx.user.findUniqueOrThrow).toHaveBeenCalled();
+      });
+
+      it('gives up after a bounded number of collisions', async () => {
+        setupUnverifiedLink();
+        (prisma.$transaction as unknown as jest.Mock).mockRejectedValue(collision());
+
+        await expect(service.handleGoogleLogin(mockGoogleUser)).rejects.toBeInstanceOf(
+          Prisma.PrismaClientKnownRequestError,
+        );
+        expect(prisma.$transaction).toHaveBeenCalledTimes(3);
+      });
+
+      it('does not retry non-collision errors', async () => {
+        setupUnverifiedLink();
+        (prisma.$transaction as unknown as jest.Mock).mockRejectedValue(new Error('boom'));
+
+        await expect(service.handleGoogleLogin(mockGoogleUser)).rejects.toThrow('boom');
+        expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      });
+
+      it('retries user creation on a P2002 collision', async () => {
+        usersService.findByGoogleId.mockResolvedValue(null);
+        usersService.findByEmail.mockResolvedValue(null);
+        usersService.createOAuthUser
+          .mockRejectedValueOnce(collision())
+          .mockResolvedValue({ id: 'u2' });
+        usersService.findById.mockResolvedValue({ ...mockUser, id: 'u2' });
+
+        await service.handleGoogleLogin(mockGoogleUser);
+
+        expect(usersService.createOAuthUser).toHaveBeenCalledTimes(2);
+      });
+
+      it('truncates a very long Google given name so the username fits VarChar(100)', async () => {
+        setupUnverifiedLink();
+
+        await service.handleGoogleLogin({ ...mockGoogleUser, firstName: 'a'.repeat(300) });
+
+        const { username } = tx.user.updateMany.mock.calls[0][0].data;
+        expect(username.length).toBeLessThanOrEqual(100);
+      });
     });
 
     it('should throw when existing user already has Google provider', async () => {
