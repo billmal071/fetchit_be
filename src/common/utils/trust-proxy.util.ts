@@ -31,3 +31,15 @@ export function parseTrustProxy(value: string): boolean | number | string {
   if (/^\d+$/.test(trimmed)) return Number(trimmed);
   return trimmed;
 }
+
+/**
+ * Applies the TRUST_PROXY setting (default `loopback`, matching nginx on
+ * 127.0.0.1). Shared by main.ts and the HTTP throttling test so both exercise
+ * the same wiring.
+ */
+export function applyTrustProxy(
+  app: { set(setting: string, value: unknown): unknown },
+  value: string | undefined = process.env.TRUST_PROXY,
+): void {
+  app.set('trust proxy', parseTrustProxy(value || 'loopback'));
+}

@@ -3,7 +3,7 @@ import { APP_GUARD, NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { Request } from 'express';
-import { parseTrustProxy } from '@common/utils';
+import { applyTrustProxy } from '@common/utils';
 
 @Controller('probe')
 class ProbeController {
@@ -23,8 +23,8 @@ class ProbeModule {}
 
 async function boot(trustProxy: string): Promise<{ app: NestExpressApplication; url: string }> {
   const app = await NestFactory.create<NestExpressApplication>(ProbeModule, { logger: false });
-  // Mirrors main.ts. The test client connects from loopback, like nginx does.
-  app.set('trust proxy', parseTrustProxy(trustProxy));
+  // Same call as main.ts. The test client connects from loopback, like nginx does.
+  applyTrustProxy(app, trustProxy);
   await app.listen(0);
   const url = (await app.getUrl()).replace('[::1]', '127.0.0.1');
   return { app, url };
