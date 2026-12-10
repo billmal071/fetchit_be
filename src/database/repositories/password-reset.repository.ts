@@ -106,10 +106,21 @@ export class PasswordResetRepository implements IPasswordResetRepository {
         );
       }
 
-      // tokensValidAfter also kills already-issued access tokens.
       await tx.user.update({
         where: { id: userId },
-        data: { password: hashedPassword, tokensValidAfter: new Date() },
+        data: { password: hashedPassword },
+      });
+
+      // tokensValidAfter also kills already-issued access tokens. It must be
+      // monotonic: a concurrent reset that sampled an older timestamp must not
+      // move the cutoff backwards and resurrect tokens a newer reset rejected.
+      const cutoff = new Date();
+      await tx.user.updateMany({
+        where: {
+          id: userId,
+          OR: [{ tokensValidAfter: null }, { tokensValidAfter: { lt: cutoff } }],
+        },
+        data: { tokensValidAfter: cutoff },
       });
 
       // A password reset must kill every existing session.

@@ -139,13 +139,17 @@ export class OAuthService {
   private async linkGoogleAccount(existingUser: User, googleUser: IGoogleUser): Promise<User> {
     const { user, wasUnverified } = await this.withUsernameRetry(googleUser, (username) =>
       this.prisma.$transaction(async (tx) => {
+        // Status eligibility is part of every write predicate so a suspension
+        // that lands after findByEmail cannot be half-applied: the cleanup
+        // below skips and the link write fails, aborting the transaction.
+        const eligible = { notIn: [UserStatus.SUSPENDED, UserStatus.INACTIVE] };
         // An unverified LOCAL account may have been pre-registered by someone who
         // does not own the email (pre-hijack). Everything the registrant chose
         // must not survive the link. The unverified -> verified flip is atomic, so
         // only the request that performs it runs the cleanup (a concurrent
         // callback must not revoke the session the winner just created).
         const flipped = await tx.user.updateMany({
-          where: { id: existingUser.id, emailVerified: false },
+          where: { id: existingUser.id, emailVerified: false, status: eligible },
           data: {
             emailVerified: true, // Google verifies email
             password: null,
@@ -161,14 +165,22 @@ export class OAuthService {
         });
         const wasUnverified = flipped.count > 0;
 
-        await tx.user.update({
-          where: { id: existingUser.id },
-          data: {
-            googleId: googleUser.googleId,
-            avatar: googleUser.picture || undefined,
-            emailVerified: true,
-          },
-        });
+        try {
+          await tx.user.update({
+            where: { id: existingUser.id, status: eligible },
+            data: {
+              googleId: googleUser.googleId,
+              avatar: googleUser.picture || undefined,
+              emailVerified: true,
+            },
+          });
+        } catch (error) {
+          // P2025: no row matched -> suspended/deactivated since it was read.
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+            throw new BadRequestException('This account is not active');
+          }
+          throw error;
+        }
 
         // Only promote PENDING -> ACTIVE (Bug #13: a never-verified account
         // would otherwise be locked out). Never overwrite SUSPENDED/INACTIVE.

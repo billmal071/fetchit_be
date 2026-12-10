@@ -179,7 +179,11 @@ describe('OAuthService', () => {
       const result = await service.handleGoogleLogin(mockGoogleUser);
 
       expect(tx.user.updateMany).toHaveBeenCalledWith({
-        where: { id: 'u1', emailVerified: false },
+        where: {
+          id: 'u1',
+          emailVerified: false,
+          status: { notIn: ['SUSPENDED', 'INACTIVE'] },
+        },
         data: expect.objectContaining({
           emailVerified: true,
           password: null,
@@ -227,6 +231,33 @@ describe('OAuthService', () => {
       await expect(service.handleGoogleLogin(mockGoogleUser)).rejects.toThrow(
         'This account is not active',
       );
+      expect(refreshSessionRepo.create).not.toHaveBeenCalled();
+    });
+
+    // Suspended after findByEmail: the flip predicate skips and the status-
+    // guarded link write finds no row, aborting the transaction.
+    it('aborts the link when the account is suspended after it was read', async () => {
+      const unverified = { ...mockUser, status: 'PENDING', emailVerified: false };
+      usersService.findByGoogleId.mockResolvedValue(null);
+      usersService.findByEmail.mockResolvedValue(unverified);
+      tx.user.updateMany.mockResolvedValue({ count: 0 });
+      tx.user.update.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('Record not found', {
+          code: 'P2025',
+          clientVersion: 'test',
+        }),
+      );
+
+      await expect(service.handleGoogleLogin(mockGoogleUser)).rejects.toThrow(
+        'This account is not active',
+      );
+      expect(tx.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'u1', status: { notIn: ['SUSPENDED', 'INACTIVE'] } },
+        }),
+      );
+      expect(tx.refreshSession.updateMany).not.toHaveBeenCalled();
+      expect(emailService.sendGoogleLinkedEmail).not.toHaveBeenCalled();
       expect(refreshSessionRepo.create).not.toHaveBeenCalled();
     });
 
