@@ -227,6 +227,7 @@ jobs:
       - name: Create integration test database
         run: |
           PGPASSWORD=postgres psql -h localhost -U postgres -c 'CREATE DATABASE fetchit_integration'
+          PGPASSWORD=postgres psql -h localhost -U postgres -c "ALTER DATABASE fetchit_integration SET timezone TO 'Africa/Lagos'"
           DATABASE_URL=postgresql://postgres:postgres@localhost:5432/fetchit_integration pnpm db:migrate:deploy
 
       - name: Run tests
