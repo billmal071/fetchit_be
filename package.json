@@ -8,18 +8,19 @@
   "scripts": {
     "clean:tsbuildinfo": "node -e \"require('fs').rmSync('tsconfig.build.tsbuildinfo',{force:true})\"",
     "build": "pnpm run clean:tsbuildinfo && nest build",
-    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
+    "format": "prettier --write \"src/**/*.ts\"",
     "start": "nest start",
     "start:dev": "pnpm run clean:tsbuildinfo && nest start --watch",
     "start:debug": "pnpm run clean:tsbuildinfo && nest start --debug --watch",
     "start:prod": "node dist/main",
     "typecheck:scripts": "tsc -p tsconfig.scripts.json",
+    "format:check": "prettier --check \"src/**/*.ts\"",
+    "lint:check": "eslint \"{src,apps,libs,test,scripts}/**/*.ts\" neon.ts",
     "lint": "eslint \"{src,apps,libs,test,scripts}/**/*.ts\" neon.ts --fix",
     "test": "jest --passWithNoTests",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "jest --config ./test/jest-e2e.json",
     "db:generate": "prisma generate",
     "db:migrate:dev": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
@@ -136,8 +137,15 @@
       "^.+\\.(t|j)sx?$": "ts-jest"
     },
     "collectCoverageFrom": [
-      "**/*.(t|j)sx?"
+      "**/*.ts",
+      "!**/*.spec.ts",
+      "!**/*.dto.ts",
+      "!**/*.module.ts",
+      "!**/index.ts",
+      "!main.ts",
+      "!cli/**"
     ],
+    "coverageProvider": "v8",
     "coverageDirectory": "../coverage",
     "testEnvironment": "node",
     "moduleNameMapper": {
