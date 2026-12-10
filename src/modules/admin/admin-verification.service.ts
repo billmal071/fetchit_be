@@ -59,9 +59,10 @@ export class AdminVerificationService {
         },
         skip,
         take: limit,
-        // Oldest submission first. The profile's updatedAt is stamped when it moves
-        // to DOCUMENTS_SUBMITTED and nothing edits it while under review.
-        orderBy: { updatedAt: 'asc' },
+        // Oldest submission first. `submittedAt` is null on rows submitted before
+        // that column existed; those are older than any dated row, so they come
+        // first, ordered by their last update.
+        orderBy: [{ submittedAt: { sort: 'asc', nulls: 'first' } }, { updatedAt: 'asc' }],
       }),
       this.prisma.handymanProfile.count({
         where: { verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED },
@@ -120,7 +121,8 @@ export class AdminVerificationService {
       throw new BadRequestException(
         'Every required document (' +
           REQUIRED_HANDYMAN_DOCUMENT_TYPES.join(', ') +
-          ') must be approved, and none left pending, before the handyman can be verified',
+          ') must be approved, and none left pending, before the handyman can be verified. ' +
+          'If a required document is missing or rejected, reject the handyman so they can add or replace it.',
       );
     }
 
@@ -291,10 +293,60 @@ export class AdminVerificationService {
     // same reasoning as logDocumentAccess below.
     await this.logDocumentAccess(adminUserId, docId);
 
+    if (dto.status === DocumentStatus.REJECTED) {
+      await this.rejectProfileOverDocument(profileId, adminUserId, updated);
+    }
+
     const { fileKey, ...rest } = updated;
     const fileUrl = await this.storage.getSignedUrl(fileKey, CACHE_TTL.FIVE_MINUTES);
 
     return { ...rest, fileUrl };
+  }
+
+  /**
+   * Rejecting a required document while the profile is under review would
+   * strand the handyman: approval needs every required document approved, and
+   * documents are locked for them until the profile leaves DOCUMENTS_SUBMITTED.
+   * So the profile is sent back (REJECTED) with the document's reason, which
+   * lets them replace the document and resubmit. Optional documents
+   * (PROOF_OF_ADDRESS) do not block approval and do not trigger this.
+   */
+  private async rejectProfileOverDocument(
+    profileId: string,
+    adminUserId: string,
+    document: HandymanDocument,
+  ): Promise<void> {
+    if (!REQUIRED_HANDYMAN_DOCUMENT_TYPES.includes(document.type)) {
+      return;
+    }
+    const profile = await this.profileRepo.findById(profileId);
+    if (!profile || profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
+      return;
+    }
+
+    const reason = document.rejectionReason ?? `${document.type} was rejected`;
+    const moved = await this.profileRepo.transitionVerificationStatus(
+      profileId,
+      [VerificationStatus.DOCUMENTS_SUBMITTED],
+      VerificationStatus.REJECTED,
+      adminUserId,
+      reason,
+    );
+    if (!moved) {
+      // Another admin already decided; nothing left to do.
+      return;
+    }
+
+    try {
+      const user = await this.loadUser(profile.userId);
+      this.notify(
+        EVENTS.HANDYMAN_REJECTED,
+        new HandymanRejectedEvent(profile.userId, profileId, user.email, user.username, reason),
+      );
+    } catch (error) {
+      this.logger.error(`Failed to notify handyman profile ${profileId} of rejection: ${error}`);
+    }
+    await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_REJECT, profileId, { reason });
   }
 
   private async logDocumentAccess(adminUserId: string, documentId: string): Promise<void> {

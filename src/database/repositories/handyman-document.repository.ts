@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { HandymanDocument, Prisma } from '@prisma/client';
+import { HandymanDocument, Prisma, VerificationStatus } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { IHandymanDocumentRepository } from './interfaces';
 
@@ -50,9 +50,19 @@ export class HandymanDocumentRepository implements IHandymanDocumentRepository {
     await this.prisma.handymanDocument.delete({ where: { id } });
   }
 
-  async deleteByIdAndProfileId(id: string, handymanProfileId: string): Promise<boolean> {
+  async deleteByIdAndProfileId(
+    id: string,
+    handymanProfileId: string,
+    allowedProfileStatuses: VerificationStatus[],
+  ): Promise<boolean> {
+    // The profile status is part of the same statement, so a submit that lands
+    // between the caller's check and this delete cannot be undercut.
     const { count } = await this.prisma.handymanDocument.deleteMany({
-      where: { id, handymanProfileId },
+      where: {
+        id,
+        handymanProfileId,
+        handymanProfile: { verificationStatus: { in: allowedProfileStatuses } },
+      },
     });
     return count > 0;
   }

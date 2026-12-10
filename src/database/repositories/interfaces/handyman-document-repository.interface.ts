@@ -1,4 +1,4 @@
-import { HandymanDocument, Prisma } from '@prisma/client';
+import { HandymanDocument, Prisma, VerificationStatus } from '@prisma/client';
 import { IBaseRepository } from './base-repository.interface';
 
 /**
@@ -18,9 +18,14 @@ export interface IHandymanDocumentRepository extends IBaseRepository<
 
   /**
    * Delete a document by ID and profile ID (ensures ownership).
-   * Returns false when no such document exists for the profile.
+   * Only deletes while the profile is in one of `allowedProfileStatuses`
+   * (checked in the same statement). Returns false when nothing was deleted.
    */
-  deleteByIdAndProfileId(id: string, handymanProfileId: string): Promise<boolean>;
+  deleteByIdAndProfileId(
+    id: string,
+    handymanProfileId: string,
+    allowedProfileStatuses: VerificationStatus[],
+  ): Promise<boolean>;
 }
 
 export const HANDYMAN_DOCUMENT_REPOSITORY = Symbol('HANDYMAN_DOCUMENT_REPOSITORY');

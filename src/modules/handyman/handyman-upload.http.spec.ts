@@ -57,6 +57,7 @@ const auditStub = { log: jest.fn() };
 
 const profileRepo = {
   findByUserId: jest.fn(async () => ({ id: PROFILE_ID, verificationStatus: 'PROFILE_COMPLETE' })),
+  findById: jest.fn(async () => ({ id: PROFILE_ID, verificationStatus: 'PROFILE_COMPLETE' })),
 };
 
 /**

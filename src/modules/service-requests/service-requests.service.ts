@@ -118,9 +118,8 @@ export class ServiceRequestsService {
         // Select, not include, on handymanProfile: `include` with no
         // `select` returns every scalar — bio/yearsOfExperience are fair to
         // show on an application, but location/latitude/longitude (precise
-        // home coordinates) and rejectionReason (admin-authored KYC text,
-        // never cleared on a later approval — see
-        // HandymanProfileRepository.updateVerificationStatus) are not,
+        // home coordinates) and rejectionReason (admin-authored KYC text; it
+        // is cleared on approval, but not in every path) are not,
         // same reasoning as the email/phone leak this is fixing (bug #7).
         applications: {
           include: {

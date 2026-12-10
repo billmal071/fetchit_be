@@ -307,6 +307,16 @@ export class HandymanService {
       throw error;
     }
 
+    // Narrow the upload-vs-submit/approve race: if the profile left an
+    // editable status while the file was being stored, undo the upload rather
+    // than leave a document nobody reviewed on a profile under review.
+    const latest = await this.profileRepo.findById(profile.id);
+    if (latest && !EDITABLE_DOCUMENT_STATUSES.includes(latest.verificationStatus)) {
+      await this.documentRepo.delete(document.id);
+      await this.storage.delete(stored.key);
+      this.assertDocumentsEditable(latest.verificationStatus);
+    }
+
     return this.toSignedDocument(document);
   }
 
@@ -346,8 +356,18 @@ export class HandymanService {
       throw new ResourceNotFoundException('HandymanDocument', documentId);
     }
 
-    const deleted = await this.documentRepo.deleteByIdAndProfileId(documentId, profile.id);
+    const deleted = await this.documentRepo.deleteByIdAndProfileId(
+      documentId,
+      profile.id,
+      EDITABLE_DOCUMENT_STATUSES,
+    );
     if (!deleted) {
+      // Either already gone, or the profile left an editable status after the
+      // check above (the delete itself is conditional on it).
+      const latest = await this.profileRepo.findById(profile.id);
+      if (latest) {
+        this.assertDocumentsEditable(latest.verificationStatus);
+      }
       throw new ResourceNotFoundException('HandymanDocument', documentId);
     }
 

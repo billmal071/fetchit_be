@@ -347,7 +347,9 @@ describe('AdminVerificationService', () => {
       await service.getPendingHandymen({ page: 1, limit: 10, skip: 0 } as PaginationDto);
 
       expect(mockPrisma.handymanProfile.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ orderBy: { updatedAt: 'asc' } }),
+        expect.objectContaining({
+          orderBy: [{ submittedAt: { sort: 'asc', nulls: 'first' } }, { updatedAt: 'asc' }],
+        }),
       );
     });
   });
@@ -419,6 +421,84 @@ describe('AdminVerificationService', () => {
         rejectionReason: 'Blurry image',
         reviewedBy: { connect: { id: adminUserId } },
         reviewedAt: expect.any(Date),
+      });
+    });
+
+    describe('rejecting a required document while the profile is under review', () => {
+      const dto = { status: 'REJECTED' as const, rejectionReason: 'Unreadable' };
+      const rejectedDoc = (type: string) => ({
+        ...mockDocument,
+        type,
+        status: 'REJECTED',
+        rejectionReason: 'Unreadable',
+        reviewedAt: new Date(),
+      });
+
+      it('sends the profile back with the document reason so the handyman can replace it', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
+        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+        mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+
+        await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
+
+        expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
+          profileId,
+          [VerificationStatus.DOCUMENTS_SUBMITTED],
+          VerificationStatus.REJECTED,
+          adminUserId,
+          'Unreadable',
+        );
+        expect(mockEventEmitter.emit).toHaveBeenCalledWith(
+          EVENTS.HANDYMAN_REJECTED,
+          expect.objectContaining({ handymanProfileId: profileId, reason: 'Unreadable' }),
+        );
+        expect(mockAuditService.log).toHaveBeenCalledWith(
+          expect.objectContaining({ action: 'HANDYMAN_REJECT', entityId: profileId }),
+        );
+      });
+
+      it('leaves the profile alone for an optional document', async () => {
+        mockDocumentRepo.findById.mockResolvedValue({ ...mockDocument, type: 'PROOF_OF_ADDRESS' });
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('PROOF_OF_ADDRESS'));
+
+        await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
+
+        expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+      });
+
+      it('leaves the profile alone when it is not under review', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('SELFIE'));
+        mockProfileRepo.findById.mockResolvedValue({
+          ...mockProfile,
+          verificationStatus: VerificationStatus.VERIFIED,
+        });
+
+        await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
+
+        expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+      });
+
+      it('does not notify twice when another admin already decided', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('SELFIE'));
+        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockProfileRepo.transitionVerificationStatus.mockResolvedValue(false);
+
+        await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
+
+        expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+      });
+
+      it('does not move the profile when approving a document', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue({ ...mockDocument, status: 'APPROVED' });
+
+        await service.reviewDocument(profileId, 'doc-1', adminUserId, { status: 'APPROVED' });
+
+        expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
       });
     });
 

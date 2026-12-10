@@ -156,6 +156,7 @@ export class HandymanProfileRepository implements IHandymanProfileRepository {
         reviewedById,
         rejectionReason,
         verifiedAt: to === VerificationStatus.VERIFIED ? new Date() : undefined,
+        submittedAt: to === VerificationStatus.DOCUMENTS_SUBMITTED ? new Date() : undefined,
       },
     });
     return count > 0;

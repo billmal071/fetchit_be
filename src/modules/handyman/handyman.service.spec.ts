@@ -92,6 +92,7 @@ describe('HandymanService', () => {
       findByProfileId: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+      delete: jest.fn(),
       deleteByIdAndProfileId: jest.fn(),
     };
 
@@ -422,6 +423,25 @@ describe('HandymanService', () => {
       },
     );
 
+    it('undoes the upload when the profile was submitted while the file was being stored', async () => {
+      mockProfileRepo.findByUserId.mockResolvedValue(mockProfile);
+      mockProfileRepo.findById.mockResolvedValue({
+        ...mockProfile,
+        verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED,
+      });
+      mockDocumentRepo.create.mockResolvedValue(mockDocument);
+
+      await expect(
+        service.uploadDocumentFile(userId, 'SELFIE', {
+          buffer: pdf,
+          originalname: 'a.pdf',
+          mimetype: 'application/pdf',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(mockDocumentRepo.delete).toHaveBeenCalledWith(mockDocument.id);
+      expect(mockStorage.delete).toHaveBeenCalled();
+    });
+
     it('sniffs the bytes, generates its own key, and records the document', async () => {
       mockProfileRepo.findByUserId.mockResolvedValue(mockProfile);
       mockDocumentRepo.create.mockResolvedValue(mockDocument);
@@ -528,7 +548,11 @@ describe('HandymanService', () => {
 
       await service.deleteDocument(userId, 'doc-1');
 
-      expect(mockDocumentRepo.deleteByIdAndProfileId).toHaveBeenCalledWith('doc-1', profileId);
+      expect(mockDocumentRepo.deleteByIdAndProfileId).toHaveBeenCalledWith('doc-1', profileId, [
+        VerificationStatus.UNVERIFIED,
+        VerificationStatus.PROFILE_COMPLETE,
+        VerificationStatus.REJECTED,
+      ]);
       expect(mockStorage.delete).toHaveBeenCalledWith(mockDocument.fileKey);
     });
 
@@ -557,6 +581,19 @@ describe('HandymanService', () => {
       await expect(service.deleteDocument(userId, 'doc-1')).rejects.toThrow(
         ResourceNotFoundException,
       );
+      expect(mockStorage.delete).not.toHaveBeenCalled();
+    });
+
+    it('403s, not 404s, when the profile was submitted between the check and the conditional delete', async () => {
+      mockProfileRepo.findByUserId.mockResolvedValue(profileComplete);
+      mockProfileRepo.findById.mockResolvedValue({
+        ...mockProfile,
+        verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED,
+      });
+      mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+      mockDocumentRepo.deleteByIdAndProfileId.mockResolvedValue(false);
+
+      await expect(service.deleteDocument(userId, 'doc-1')).rejects.toThrow(ForbiddenException);
       expect(mockStorage.delete).not.toHaveBeenCalled();
     });
 
