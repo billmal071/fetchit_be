@@ -106,13 +106,16 @@ describe('OAuthService', () => {
       const verified = { ...mockUser, emailVerified: true };
       usersService.findByGoogleId.mockResolvedValue(null);
       usersService.findByEmail.mockResolvedValue(verified);
+      prisma.user.updateMany.mockResolvedValue({ count: 0 });
       prisma.user.findUniqueOrThrow.mockResolvedValue({ ...verified, googleId: 'g123' });
 
       const result = await service.handleGoogleLogin(mockGoogleUser);
 
-      const data = prisma.user.update.mock.calls[0][0].data;
-      expect(data).toEqual(expect.objectContaining({ googleId: 'g123', emailVerified: true }));
-      expect(data).not.toHaveProperty('password');
+      expect(prisma.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ googleId: 'g123', emailVerified: true }),
+        }),
+      );
       expect(prisma.refreshSession.updateMany).not.toHaveBeenCalled();
       expect(result.isNewUser).toBe(false);
     });
@@ -124,6 +127,7 @@ describe('OAuthService', () => {
       const unverified = { ...mockUser, status: 'PENDING', emailVerified: false };
       usersService.findByGoogleId.mockResolvedValue(null);
       usersService.findByEmail.mockResolvedValue(unverified);
+      prisma.user.updateMany.mockResolvedValueOnce({ count: 1 });
       prisma.user.findUniqueOrThrow.mockResolvedValue({
         ...unverified,
         googleId: 'g123',
@@ -133,11 +137,10 @@ describe('OAuthService', () => {
 
       const result = await service.handleGoogleLogin(mockGoogleUser);
 
-      expect(prisma.user.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ emailVerified: true, password: null }),
-        }),
-      );
+      expect(prisma.user.updateMany).toHaveBeenCalledWith({
+        where: { id: 'u1', emailVerified: false },
+        data: { emailVerified: true, password: null },
+      });
       expect(prisma.user.updateMany).toHaveBeenCalledWith({
         where: { id: 'u1', status: 'PENDING' },
         data: { status: 'ACTIVE' },

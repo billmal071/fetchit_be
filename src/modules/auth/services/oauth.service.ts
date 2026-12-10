@@ -136,19 +136,24 @@ export class OAuthService {
     googleId: string,
     avatar?: string,
   ): Promise<User> {
-    // An unverified LOCAL account may have been pre-registered by someone who
-    // does not own the email (pre-hijack). Its password and sessions must not
-    // survive the link, or the attacker keeps access to the victim's account.
-    const wasUnverified = !existingUser.emailVerified;
-
     return this.prisma.$transaction(async (tx) => {
+      // An unverified LOCAL account may have been pre-registered by someone who
+      // does not own the email (pre-hijack). Its password and sessions must not
+      // survive the link. The unverified -> verified flip is atomic, so only the
+      // request that performs it runs the cleanup (a concurrent callback must
+      // not revoke the session the winner just created).
+      const flipped = await tx.user.updateMany({
+        where: { id: existingUser.id, emailVerified: false },
+        data: { emailVerified: true, password: null },
+      });
+      const wasUnverified = flipped.count > 0;
+
       await tx.user.update({
         where: { id: existingUser.id },
         data: {
           googleId,
           avatar: avatar || undefined,
           emailVerified: true, // Google verifies email
-          ...(wasUnverified ? { password: null } : {}),
         },
       });
 
