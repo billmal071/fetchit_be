@@ -17,9 +17,10 @@ export interface IHandymanDocumentRepository extends IBaseRepository<
   findByProfileId(handymanProfileId: string): Promise<HandymanDocument[]>;
 
   /**
-   * Delete a document by ID and profile ID (ensures ownership)
+   * Delete a document by ID and profile ID (ensures ownership).
+   * Returns false when no such document exists for the profile.
    */
-  deleteByIdAndProfileId(id: string, handymanProfileId: string): Promise<void>;
+  deleteByIdAndProfileId(id: string, handymanProfileId: string): Promise<boolean>;
 }
 
 export const HANDYMAN_DOCUMENT_REPOSITORY = Symbol('HANDYMAN_DOCUMENT_REPOSITORY');

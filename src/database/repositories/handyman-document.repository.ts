@@ -50,9 +50,10 @@ export class HandymanDocumentRepository implements IHandymanDocumentRepository {
     await this.prisma.handymanDocument.delete({ where: { id } });
   }
 
-  async deleteByIdAndProfileId(id: string, handymanProfileId: string): Promise<void> {
-    await this.prisma.handymanDocument.deleteMany({
+  async deleteByIdAndProfileId(id: string, handymanProfileId: string): Promise<boolean> {
+    const { count } = await this.prisma.handymanDocument.deleteMany({
       where: { id, handymanProfileId },
     });
+    return count > 0;
   }
 }

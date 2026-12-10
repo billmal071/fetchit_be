@@ -1,4 +1,5 @@
-import { IsIn, IsString, IsOptional } from 'class-validator';
+import { IsIn, IsString, IsNotEmpty, ValidateIf } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { DocumentStatus } from '@prisma/client';
 
@@ -17,7 +18,9 @@ export class ReviewDocumentDto {
     description: 'Reason for rejection (required if status is REJECTED)',
     example: 'Document is blurry and unreadable. Please re-upload a clear photo.',
   })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @ValidateIf((o: ReviewDocumentDto) => o.status === DocumentStatus.REJECTED)
+  @IsNotEmpty({ message: 'A reason is required when rejecting a document' })
   @IsString()
-  @IsOptional()
   rejectionReason?: string;
 }

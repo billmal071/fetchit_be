@@ -55,7 +55,9 @@ const storageStub = {
 
 const auditStub = { log: jest.fn() };
 
-const profileRepo = { findByUserId: jest.fn(async () => ({ id: PROFILE_ID })) };
+const profileRepo = {
+  findByUserId: jest.fn(async () => ({ id: PROFILE_ID, verificationStatus: 'PROFILE_COMPLETE' })),
+};
 
 /**
  * Global so the real HandymanModule resolves its collaborators exactly as it
@@ -138,7 +140,10 @@ describe('Handyman document upload (HTTP)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     uploads.length = 0;
-    profileRepo.findByUserId.mockResolvedValue({ id: PROFILE_ID });
+    profileRepo.findByUserId.mockResolvedValue({
+      id: PROFILE_ID,
+      verificationStatus: 'PROFILE_COMPLETE',
+    });
     documentRepo.create.mockResolvedValue({
       id: 'doc-1',
       handymanProfileId: PROFILE_ID,

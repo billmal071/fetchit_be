@@ -133,20 +133,24 @@ export class HandymanProfileRepository implements IHandymanProfileRepository {
     await this.prisma.handymanProfile.delete({ where: { id } });
   }
 
-  async updateVerificationStatus(
+  async transitionVerificationStatus(
     id: string,
-    status: VerificationStatus,
+    from: VerificationStatus[],
+    to: VerificationStatus,
     reviewedById?: string,
-    rejectionReason?: string,
-  ): Promise<HandymanProfile> {
-    return this.prisma.handymanProfile.update({
-      where: { id },
+    rejectionReason?: string | null,
+  ): Promise<boolean> {
+    // The expected current status is part of the WHERE, so concurrent
+    // transitions cannot both succeed: exactly one UPDATE matches a row.
+    const { count } = await this.prisma.handymanProfile.updateMany({
+      where: { id, verificationStatus: { in: from } },
       data: {
-        verificationStatus: status,
+        verificationStatus: to,
         reviewedById,
         rejectionReason,
-        verifiedAt: status === VerificationStatus.VERIFIED ? new Date() : undefined,
+        verifiedAt: to === VerificationStatus.VERIFIED ? new Date() : undefined,
       },
     });
+    return count > 0;
   }
 }

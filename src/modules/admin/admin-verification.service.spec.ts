@@ -7,6 +7,8 @@ import { PrismaService } from '@/database/prisma.service';
 import { AuditService } from '@common/services/audit.service';
 import { StorageService } from '@/storage';
 import { EVENTS } from '@common/constants';
+import { PaginationDto } from '@common/dto/pagination.dto';
+import { BadRequestException } from '@common/exceptions/base.exception';
 import {
   ResourceNotFoundException,
   InvalidVerificationTransitionException,
@@ -55,7 +57,7 @@ describe('AdminVerificationService', () => {
     mockProfileRepo = {
       findById: jest.fn(),
       findWithDocuments: jest.fn(),
-      updateVerificationStatus: jest.fn(),
+      transitionVerificationStatus: jest.fn(),
     };
 
     mockDocumentRepo = {
@@ -136,22 +138,32 @@ describe('AdminVerificationService', () => {
   });
 
   describe('approveHandyman', () => {
-    it('should update to VERIFIED and emit event', async () => {
+    const approvedDocs = [
+      { ...mockDocument, id: 'd1', type: 'GOVERNMENT_ID', status: 'APPROVED' },
+      { ...mockDocument, id: 'd2', type: 'SELFIE', status: 'APPROVED' },
+    ];
+
+    it('should update to VERIFIED, clear any old rejection reason, and emit event', async () => {
       const verifiedProfile = {
         ...mockProfile,
         verificationStatus: VerificationStatus.VERIFIED,
       };
-      mockProfileRepo.findById.mockResolvedValue(mockProfile);
-      mockProfileRepo.updateVerificationStatus.mockResolvedValue(verifiedProfile);
+      mockProfileRepo.findById
+        .mockResolvedValueOnce(mockProfile)
+        .mockResolvedValueOnce(verifiedProfile);
+      mockDocumentRepo.findByProfileId.mockResolvedValue(approvedDocs);
+      mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
 
       const result = await service.approveHandyman(profileId, adminUserId);
 
       expect(result).toEqual(verifiedProfile);
-      expect(mockProfileRepo.updateVerificationStatus).toHaveBeenCalledWith(
+      expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
         profileId,
+        [VerificationStatus.DOCUMENTS_SUBMITTED],
         VerificationStatus.VERIFIED,
         adminUserId,
+        null,
       );
       expect(mockEventEmitter.emit).toHaveBeenCalledWith(
         EVENTS.HANDYMAN_VERIFIED,
@@ -162,6 +174,52 @@ describe('AdminVerificationService', () => {
           username: mockUser.username,
         }),
       );
+    });
+
+    it('refuses to verify when a required document is missing, rejected or still pending', async () => {
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+
+      for (const docs of [
+        [approvedDocs[0]],
+        [approvedDocs[0], { ...approvedDocs[1], status: 'REJECTED' }],
+        [
+          ...approvedDocs,
+          { ...mockDocument, id: 'd3', type: 'PROOF_OF_ADDRESS', status: 'PENDING' },
+        ],
+      ]) {
+        mockDocumentRepo.findByProfileId.mockResolvedValue(docs);
+        await expect(service.approveHandyman(profileId, adminUserId)).rejects.toThrow(
+          BadRequestException,
+        );
+      }
+      expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+      expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('loses the race cleanly: no event and no audit when the conditional update matches nothing', async () => {
+      mockProfileRepo.findById
+        .mockResolvedValueOnce(mockProfile)
+        .mockResolvedValueOnce({ ...mockProfile, verificationStatus: VerificationStatus.VERIFIED });
+      mockDocumentRepo.findByProfileId.mockResolvedValue(approvedDocs);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+      mockProfileRepo.transitionVerificationStatus.mockResolvedValue(false);
+
+      await expect(service.approveHandyman(profileId, adminUserId)).rejects.toThrow(
+        InvalidVerificationTransitionException,
+      );
+      expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+      expect(mockAuditService.log).not.toHaveBeenCalled();
+    });
+
+    it('still succeeds when the audit write fails', async () => {
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+      mockDocumentRepo.findByProfileId.mockResolvedValue(approvedDocs);
+      mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+      mockAuditService.log.mockRejectedValueOnce(new Error('db unavailable'));
+
+      await expect(service.approveHandyman(profileId, adminUserId)).resolves.toBeDefined();
+      expect(mockEventEmitter.emit).toHaveBeenCalledTimes(1);
     });
 
     it('should throw ResourceNotFoundException when profile not found', async () => {
@@ -205,15 +263,18 @@ describe('AdminVerificationService', () => {
       };
       const dto = { reason: 'Documents are unclear' };
 
-      mockProfileRepo.findById.mockResolvedValue(mockProfile);
-      mockProfileRepo.updateVerificationStatus.mockResolvedValue(rejectedProfile);
+      mockProfileRepo.findById
+        .mockResolvedValueOnce(mockProfile)
+        .mockResolvedValueOnce(rejectedProfile);
+      mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
 
       const result = await service.rejectHandyman(profileId, adminUserId, dto);
 
       expect(result).toEqual(rejectedProfile);
-      expect(mockProfileRepo.updateVerificationStatus).toHaveBeenCalledWith(
+      expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
         profileId,
+        [VerificationStatus.DOCUMENTS_SUBMITTED],
         VerificationStatus.REJECTED,
         adminUserId,
         dto.reason,
@@ -250,6 +311,19 @@ describe('AdminVerificationService', () => {
       ).rejects.toThrow(InvalidVerificationTransitionException);
     });
 
+    it('loses the race cleanly: no event when the conditional update matches nothing', async () => {
+      mockProfileRepo.findById
+        .mockResolvedValueOnce(mockProfile)
+        .mockResolvedValueOnce({ ...mockProfile, verificationStatus: VerificationStatus.VERIFIED });
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+      mockProfileRepo.transitionVerificationStatus.mockResolvedValue(false);
+
+      await expect(
+        service.rejectHandyman(profileId, adminUserId, { reason: 'test' }),
+      ).rejects.toThrow(InvalidVerificationTransitionException);
+      expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+    });
+
     it('should throw when profile is already REJECTED', async () => {
       const rejectedProfile = {
         ...mockProfile,
@@ -260,6 +334,19 @@ describe('AdminVerificationService', () => {
       await expect(
         service.rejectHandyman(profileId, adminUserId, { reason: 'test' }),
       ).rejects.toThrow(InvalidVerificationTransitionException);
+    });
+  });
+
+  describe('getPendingHandymen', () => {
+    it('lists the oldest submission first', async () => {
+      mockPrisma.handymanProfile.findMany.mockResolvedValue([]);
+      mockPrisma.handymanProfile.count.mockResolvedValue(0);
+
+      await service.getPendingHandymen({ page: 1, limit: 10, skip: 0 } as PaginationDto);
+
+      expect(mockPrisma.handymanProfile.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ orderBy: { updatedAt: 'asc' } }),
+      );
     });
   });
 

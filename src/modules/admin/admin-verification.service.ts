@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { VerificationStatus } from '@prisma/client';
+import { DocumentStatus, VerificationStatus } from '@prisma/client';
 import type { HandymanProfile, HandymanDocument } from '@prisma/client';
 import {
   HANDYMAN_PROFILE_REPOSITORY,
@@ -12,9 +12,15 @@ import { PrismaService } from '@/database/prisma.service';
 import { AuditService } from '@common/services/audit.service';
 import { PaginationDto } from '@common/dto/pagination.dto';
 import { createPaginationMeta } from '@common/utils/pagination.util';
-import { EVENTS, AUDIT_ACTIONS, CACHE_TTL } from '@common/constants';
+import {
+  EVENTS,
+  AUDIT_ACTIONS,
+  CACHE_TTL,
+  REQUIRED_HANDYMAN_DOCUMENT_TYPES,
+} from '@common/constants';
 import { IDocumentWithSignedUrl } from '@common/interfaces';
 import { StorageService } from '@/storage';
+import { BadRequestException } from '@common/exceptions/base.exception';
 import {
   ResourceNotFoundException,
   InvalidVerificationTransitionException,
@@ -53,7 +59,9 @@ export class AdminVerificationService {
         },
         skip,
         take: limit,
-        orderBy: { createdAt: 'desc' },
+        // Oldest submission first. The profile's updatedAt is stamped when it moves
+        // to DOCUMENTS_SUBMITTED and nothing edits it while under review.
+        orderBy: { updatedAt: 'asc' },
       }),
       this.prisma.handymanProfile.count({
         where: { verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED },
@@ -100,43 +108,32 @@ export class AdminVerificationService {
   }
 
   async approveHandyman(profileId: string, adminUserId: string): Promise<HandymanProfile> {
-    const profile = await this.profileRepo.findById(profileId);
+    const profile = await this.findPendingProfile(profileId, VerificationStatus.VERIFIED);
 
-    if (!profile) {
-      throw new ResourceNotFoundException('HandymanProfile', profileId);
-    }
-
-    if (profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
-      throw new InvalidVerificationTransitionException(
-        profile.verificationStatus,
-        VerificationStatus.VERIFIED,
+    const documents = await this.documentRepo.findByProfileId(profileId);
+    const approvedTypes = new Set(
+      documents.filter((d) => d.status === DocumentStatus.APPROVED).map((d) => d.type),
+    );
+    const missing = REQUIRED_HANDYMAN_DOCUMENT_TYPES.filter((type) => !approvedTypes.has(type));
+    const unreviewed = documents.filter((d) => d.status === DocumentStatus.PENDING);
+    if (missing.length || unreviewed.length) {
+      throw new BadRequestException(
+        'Every required document (' +
+          REQUIRED_HANDYMAN_DOCUMENT_TYPES.join(', ') +
+          ') must be approved, and none left pending, before the handyman can be verified',
       );
     }
 
-    const updated = await this.profileRepo.updateVerificationStatus(
-      profileId,
-      VerificationStatus.VERIFIED,
-      adminUserId,
-    );
+    const user = await this.loadUser(profile.userId);
+    await this.transition(profileId, VerificationStatus.VERIFIED, adminUserId, null);
 
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: profile.userId },
-      select: { email: true, username: true },
-    });
-
-    this.eventEmitter.emit(
+    this.notify(
       EVENTS.HANDYMAN_VERIFIED,
       new HandymanVerifiedEvent(profile.userId, profileId, user.email, user.username),
     );
+    await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_APPROVE, profileId);
 
-    await this.auditService.log({
-      userId: adminUserId,
-      action: AUDIT_ACTIONS.HANDYMAN_APPROVE,
-      entity: 'HandymanProfile',
-      entityId: profileId,
-    });
-
-    return updated;
+    return this.reloadProfile(profileId);
   }
 
   async rejectHandyman(
@@ -144,45 +141,107 @@ export class AdminVerificationService {
     adminUserId: string,
     dto: RejectHandymanDto,
   ): Promise<HandymanProfile> {
-    const profile = await this.profileRepo.findById(profileId);
+    const profile = await this.findPendingProfile(profileId, VerificationStatus.REJECTED);
 
-    if (!profile) {
-      throw new ResourceNotFoundException('HandymanProfile', profileId);
-    }
+    const user = await this.loadUser(profile.userId);
+    await this.transition(profileId, VerificationStatus.REJECTED, adminUserId, dto.reason);
 
-    if (profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
-      throw new InvalidVerificationTransitionException(
-        profile.verificationStatus,
-        VerificationStatus.REJECTED,
-      );
-    }
-
-    const updated = await this.profileRepo.updateVerificationStatus(
-      profileId,
-      VerificationStatus.REJECTED,
-      adminUserId,
-      dto.reason,
-    );
-
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: profile.userId },
-      select: { email: true, username: true },
-    });
-
-    this.eventEmitter.emit(
+    this.notify(
       EVENTS.HANDYMAN_REJECTED,
       new HandymanRejectedEvent(profile.userId, profileId, user.email, user.username, dto.reason),
     );
-
-    await this.auditService.log({
-      userId: adminUserId,
-      action: AUDIT_ACTIONS.HANDYMAN_REJECT,
-      entity: 'HandymanProfile',
-      entityId: profileId,
-      details: { reason: dto.reason },
+    await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_REJECT, profileId, {
+      reason: dto.reason,
     });
 
-    return updated;
+    return this.reloadProfile(profileId);
+  }
+
+  private async findPendingProfile(
+    profileId: string,
+    to: VerificationStatus,
+  ): Promise<HandymanProfile> {
+    const profile = await this.profileRepo.findById(profileId);
+    if (!profile) {
+      throw new ResourceNotFoundException('HandymanProfile', profileId);
+    }
+    if (profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
+      throw new InvalidVerificationTransitionException(profile.verificationStatus, to);
+    }
+    return profile;
+  }
+
+  private async reloadProfile(profileId: string): Promise<HandymanProfile> {
+    const profile = await this.profileRepo.findById(profileId);
+    if (!profile) {
+      throw new ResourceNotFoundException('HandymanProfile', profileId);
+    }
+    return profile;
+  }
+
+  private loadUser(userId: string): Promise<{ email: string; username: string }> {
+    return this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { email: true, username: true },
+    });
+  }
+
+  /**
+   * The DOCUMENTS_SUBMITTED check is repeated inside the UPDATE, so when two
+   * admins (or a double click) act at once exactly one wins; the loser gets the
+   * status it found and no event or email is sent twice.
+   */
+  private async transition(
+    profileId: string,
+    to: VerificationStatus,
+    adminUserId: string,
+    rejectionReason: string | null,
+  ): Promise<void> {
+    const moved = await this.profileRepo.transitionVerificationStatus(
+      profileId,
+      [VerificationStatus.DOCUMENTS_SUBMITTED],
+      to,
+      adminUserId,
+      rejectionReason,
+    );
+    if (!moved) {
+      const latest = await this.profileRepo.findById(profileId);
+      if (!latest) {
+        throw new ResourceNotFoundException('HandymanProfile', profileId);
+      }
+      throw new InvalidVerificationTransitionException(latest.verificationStatus, to);
+    }
+  }
+
+  /** Best-effort: the decision is committed, so a failed emit must not fail the request. */
+  private notify(event: string, payload: HandymanVerifiedEvent | HandymanRejectedEvent): void {
+    try {
+      this.eventEmitter.emit(event, payload);
+    } catch (error) {
+      this.logger.error(
+        `Failed to emit ${event} for handyman profile ${payload.handymanProfileId}: ${error}`,
+      );
+    }
+  }
+
+  /** Best-effort, for the same reason as `notify`. */
+  private async audit(
+    adminUserId: string,
+    action: string,
+    profileId: string,
+    details?: Record<string, string>,
+  ): Promise<void> {
+    try {
+      await this.auditService.log({
+        userId: adminUserId,
+        action,
+        entity: 'HandymanProfile',
+        entityId: profileId,
+        details,
+      });
+    } catch (error) {
+      this.logger.error(`Failed to record ${action} for handyman profile ${profileId}: ${error}`);
+    }
   }
 
   async reviewDocument(

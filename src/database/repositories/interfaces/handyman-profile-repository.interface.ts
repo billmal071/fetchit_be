@@ -41,14 +41,17 @@ export interface IHandymanProfileRepository extends IBaseRepository<
   findWithDocuments(id: string): Promise<HandymanProfile | null>;
 
   /**
-   * Update verification status of a handyman profile
+   * Atomically move a profile from one of the `from` statuses to `to`.
+   * Returns false (and writes nothing) if the profile is not currently in one
+   * of them, e.g. because a concurrent request already moved it.
    */
-  updateVerificationStatus(
+  transitionVerificationStatus(
     id: string,
-    status: VerificationStatus,
+    from: VerificationStatus[],
+    to: VerificationStatus,
     reviewedById?: string,
-    rejectionReason?: string,
-  ): Promise<HandymanProfile>;
+    rejectionReason?: string | null,
+  ): Promise<boolean>;
 }
 
 export const HANDYMAN_PROFILE_REPOSITORY = Symbol('HANDYMAN_PROFILE_REPOSITORY');
