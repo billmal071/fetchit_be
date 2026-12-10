@@ -272,6 +272,9 @@ model HandymanProfile {
   yearsOfExperience  Int?               @map("years_of_experience")
   verificationStatus VerificationStatus @default(UNVERIFIED) @map("verification_status")
   verifiedAt         DateTime?          @map("verified_at")
+  // When the profile last moved to DOCUMENTS_SUBMITTED. Orders the admin
+  // review queue (null on rows submitted before this column existed).
+  submittedAt        DateTime?          @map("submitted_at")
   rejectionReason    String?            @map("rejection_reason") @db.Text
   reviewedById       String?            @map("reviewed_by_id")
   createdAt          DateTime           @default(now()) @map("created_at")

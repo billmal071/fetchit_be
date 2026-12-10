@@ -1,4 +1,4 @@
-import { buildPrismaClientConfig, isNeonUrl } from './prisma.service';
+import { buildPrismaClientConfig, isNeonUrl, PrismaService } from './prisma.service';
 
 /**
  * The deploy box has no outbound TCP 5432, so the Neon WebSocket adapter is
@@ -46,5 +46,53 @@ describe('isNeonUrl', () => {
 
   it('rejects a lookalike suffix', () => {
     expect(isNeonUrl('postgresql://u:p@evil-neon.tech.example.com/db')).toBe(false);
+  });
+});
+
+describe('PrismaService.withProfileLock', () => {
+  it('takes the profile row lock first, then runs the callback in the same transaction', async () => {
+    const order: string[] = [];
+    const tx = {
+      $executeRawUnsafe: jest.fn(async (sql: string) => {
+        order.push(`set:${sql}`);
+        return 0;
+      }),
+      $queryRaw: jest.fn(async (strings: TemplateStringsArray, id: string) => {
+        order.push(`lock:${strings.join('?')}:${id}`);
+        return [];
+      }),
+    };
+    const service = Object.create(PrismaService.prototype) as PrismaService;
+    const $transaction = jest.fn(async (fn: (t: unknown) => Promise<unknown>, _opts?: unknown) =>
+      fn(tx),
+    );
+    Object.assign(service, { $transaction });
+
+    const result = await service.withProfileLock('p-1', async (t) => {
+      order.push('fn');
+      expect(t).toBe(tx);
+      return 'done';
+    });
+
+    expect(result).toBe('done');
+    expect(order[0]).toContain('lock_timeout');
+    expect(order[1]).toMatch(/FOR NO KEY UPDATE.*:p-1$/);
+    expect(order[1]).toContain('handyman_profiles');
+    expect(order[2]).toBe('fn');
+    // Short transaction: bounded wait and runtime.
+    expect($transaction.mock.calls[0][1]).toEqual({ maxWait: 5_000, timeout: 10_000 });
+  });
+
+  it('propagates callback errors so the transaction rolls back', async () => {
+    const service = Object.create(PrismaService.prototype) as PrismaService;
+    Object.assign(service, {
+      $transaction: async (fn: (t: unknown) => Promise<unknown>) =>
+        fn({ $queryRaw: jest.fn(), $executeRawUnsafe: jest.fn() }),
+    });
+    await expect(
+      service.withProfileLock('p-1', async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
   });
 });

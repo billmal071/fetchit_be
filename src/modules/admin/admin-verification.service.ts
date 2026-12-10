@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { VerificationStatus } from '@prisma/client';
+import { DocumentStatus, VerificationStatus } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import type { HandymanProfile, HandymanDocument } from '@prisma/client';
 import {
   HANDYMAN_PROFILE_REPOSITORY,
@@ -12,12 +13,19 @@ import { PrismaService } from '@/database/prisma.service';
 import { AuditService } from '@common/services/audit.service';
 import { PaginationDto } from '@common/dto/pagination.dto';
 import { createPaginationMeta } from '@common/utils/pagination.util';
-import { EVENTS, AUDIT_ACTIONS, CACHE_TTL } from '@common/constants';
+import {
+  EVENTS,
+  AUDIT_ACTIONS,
+  CACHE_TTL,
+  REQUIRED_HANDYMAN_DOCUMENT_TYPES,
+} from '@common/constants';
 import { IDocumentWithSignedUrl } from '@common/interfaces';
 import { StorageService } from '@/storage';
+import { BadRequestException } from '@common/exceptions/base.exception';
 import {
   ResourceNotFoundException,
   InvalidVerificationTransitionException,
+  StaleVerificationSubmissionException,
 } from '@common/exceptions/domain.exception';
 import { HandymanVerifiedEvent, HandymanRejectedEvent } from '@common/events';
 import { IPaginatedResult } from '@common/interfaces';
@@ -53,7 +61,10 @@ export class AdminVerificationService {
         },
         skip,
         take: limit,
-        orderBy: { createdAt: 'desc' },
+        // Oldest submission first. `submittedAt` is null on rows submitted before
+        // that column existed; those are older than any dated row, so they come
+        // first, ordered by their last update.
+        orderBy: [{ submittedAt: { sort: 'asc', nulls: 'first' } }, { updatedAt: 'asc' }],
       }),
       this.prisma.handymanProfile.count({
         where: { verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED },
@@ -99,90 +110,208 @@ export class AdminVerificationService {
     return { ...rest, documents: signedDocuments };
   }
 
-  async approveHandyman(profileId: string, adminUserId: string): Promise<HandymanProfile> {
-    const profile = await this.profileRepo.findById(profileId);
+  async approveHandyman(
+    profileId: string,
+    adminUserId: string,
+    reviewedUpdatedAt?: Date,
+  ): Promise<HandymanProfile> {
+    const profile = await this.findPendingProfile(profileId, VerificationStatus.VERIFIED);
+    const user = await this.loadUser(profile.userId);
 
-    if (!profile) {
-      throw new ResourceNotFoundException('HandymanProfile', profileId);
-    }
-
-    if (profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
-      throw new InvalidVerificationTransitionException(
-        profile.verificationStatus,
+    // Everything the decision depends on (status, version, the documents) is
+    // read and the transition written under the per-profile lock, so a
+    // concurrent reviewDocument / upload / delete / reject cannot change them in
+    // between. Events and audit run after the commit.
+    await this.prisma.withProfileLock(profileId, async (tx) => {
+      const current = await this.lockedPendingProfile(
+        tx,
+        profileId,
         VerificationStatus.VERIFIED,
+        reviewedUpdatedAt,
       );
-    }
 
-    const updated = await this.profileRepo.updateVerificationStatus(
-      profileId,
-      VerificationStatus.VERIFIED,
-      adminUserId,
-    );
+      const documents = await this.documentRepo.findByProfileId(profileId, tx);
+      const approvedTypes = new Set(
+        documents.filter((d) => d.status === DocumentStatus.APPROVED).map((d) => d.type),
+      );
+      const missing = REQUIRED_HANDYMAN_DOCUMENT_TYPES.filter((type) => !approvedTypes.has(type));
+      const unreviewed = documents.filter((d) => d.status === DocumentStatus.PENDING);
+      if (missing.length || unreviewed.length) {
+        throw new BadRequestException(
+          'Every required document (' +
+            REQUIRED_HANDYMAN_DOCUMENT_TYPES.join(', ') +
+            ') must be approved, and none left pending, before the handyman can be verified. ' +
+            'If a required document is missing or rejected, reject the handyman so they can add or replace it.',
+        );
+      }
 
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: profile.userId },
-      select: { email: true, username: true },
+      await this.transition(
+        profileId,
+        VerificationStatus.VERIFIED,
+        adminUserId,
+        null,
+        current.updatedAt,
+        tx,
+      );
     });
 
-    this.eventEmitter.emit(
+    this.notify(
       EVENTS.HANDYMAN_VERIFIED,
       new HandymanVerifiedEvent(profile.userId, profileId, user.email, user.username),
     );
+    await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_APPROVE, profileId);
 
-    await this.auditService.log({
-      userId: adminUserId,
-      action: AUDIT_ACTIONS.HANDYMAN_APPROVE,
-      entity: 'HandymanProfile',
-      entityId: profileId,
-    });
-
-    return updated;
+    return this.reloadProfile(profileId);
   }
 
   async rejectHandyman(
     profileId: string,
     adminUserId: string,
     dto: RejectHandymanDto,
+    reviewedUpdatedAt?: Date,
   ): Promise<HandymanProfile> {
-    const profile = await this.profileRepo.findById(profileId);
+    const profile = await this.findPendingProfile(profileId, VerificationStatus.REJECTED);
+    const user = await this.loadUser(profile.userId);
 
-    if (!profile) {
-      throw new ResourceNotFoundException('HandymanProfile', profileId);
-    }
-
-    if (profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
-      throw new InvalidVerificationTransitionException(
-        profile.verificationStatus,
+    await this.prisma.withProfileLock(profileId, async (tx) => {
+      const current = await this.lockedPendingProfile(
+        tx,
+        profileId,
         VerificationStatus.REJECTED,
+        reviewedUpdatedAt,
       );
-    }
-
-    const updated = await this.profileRepo.updateVerificationStatus(
-      profileId,
-      VerificationStatus.REJECTED,
-      adminUserId,
-      dto.reason,
-    );
-
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: profile.userId },
-      select: { email: true, username: true },
+      await this.transition(
+        profileId,
+        VerificationStatus.REJECTED,
+        adminUserId,
+        dto.reason,
+        current.updatedAt,
+        tx,
+      );
     });
 
-    this.eventEmitter.emit(
+    this.notify(
       EVENTS.HANDYMAN_REJECTED,
       new HandymanRejectedEvent(profile.userId, profileId, user.email, user.username, dto.reason),
     );
-
-    await this.auditService.log({
-      userId: adminUserId,
-      action: AUDIT_ACTIONS.HANDYMAN_REJECT,
-      entity: 'HandymanProfile',
-      entityId: profileId,
-      details: { reason: dto.reason },
+    await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_REJECT, profileId, {
+      reason: dto.reason,
     });
 
-    return updated;
+    return this.reloadProfile(profileId);
+  }
+
+  /** Unlocked read for the 404 / early status check and to find the user to notify. */
+  private async findPendingProfile(
+    profileId: string,
+    to: VerificationStatus,
+  ): Promise<HandymanProfile> {
+    const profile = await this.profileRepo.findById(profileId);
+    if (!profile) {
+      throw new ResourceNotFoundException('HandymanProfile', profileId);
+    }
+    if (profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
+      throw new InvalidVerificationTransitionException(profile.verificationStatus, to);
+    }
+    return profile;
+  }
+
+  /**
+   * Re-read the profile under the lock. When the admin supplied the version they
+   * reviewed (`updatedAt` from getHandymanForReview), a different current
+   * version means the profile was rejected/resubmitted since: refuse (409).
+   */
+  private async lockedPendingProfile(
+    tx: Prisma.TransactionClient,
+    profileId: string,
+    to: VerificationStatus,
+    reviewedUpdatedAt?: Date,
+  ): Promise<HandymanProfile> {
+    const profile = await this.profileRepo.findById(profileId, tx);
+    if (!profile) {
+      throw new ResourceNotFoundException('HandymanProfile', profileId);
+    }
+    if (profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
+      throw new InvalidVerificationTransitionException(profile.verificationStatus, to);
+    }
+    if (reviewedUpdatedAt && reviewedUpdatedAt.getTime() !== profile.updatedAt.getTime()) {
+      throw new StaleVerificationSubmissionException();
+    }
+    return profile;
+  }
+
+  private async reloadProfile(profileId: string): Promise<HandymanProfile> {
+    const profile = await this.profileRepo.findById(profileId);
+    if (!profile) {
+      throw new ResourceNotFoundException('HandymanProfile', profileId);
+    }
+    return profile;
+  }
+
+  private loadUser(userId: string): Promise<{ email: string; username: string }> {
+    return this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { email: true, username: true },
+    });
+  }
+
+  /**
+   * Runs under the per-profile lock. The DOCUMENTS_SUBMITTED + version check is
+   * also repeated inside the UPDATE as a backstop.
+   */
+  private async transition(
+    profileId: string,
+    to: VerificationStatus,
+    adminUserId: string,
+    rejectionReason: string | null,
+    expectedUpdatedAt: Date,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const moved = await this.profileRepo.transitionVerificationStatus(
+      profileId,
+      [VerificationStatus.DOCUMENTS_SUBMITTED],
+      to,
+      adminUserId,
+      rejectionReason,
+      expectedUpdatedAt,
+      tx,
+    );
+    if (!moved) {
+      // Unreachable while the lock is held (we just read this version), but the
+      // conditional UPDATE stays as a backstop.
+      throw new InvalidVerificationTransitionException('CHANGED_CONCURRENTLY', to);
+    }
+  }
+
+  /** Best-effort: the decision is committed, so a failed emit must not fail the request. */
+  private notify(event: string, payload: HandymanVerifiedEvent | HandymanRejectedEvent): void {
+    try {
+      this.eventEmitter.emit(event, payload);
+    } catch (error) {
+      this.logger.error(
+        `Failed to emit ${event} for handyman profile ${payload.handymanProfileId}: ${error}`,
+      );
+    }
+  }
+
+  /** Best-effort, for the same reason as `notify`. */
+  private async audit(
+    adminUserId: string,
+    action: string,
+    profileId: string,
+    details?: Record<string, string>,
+  ): Promise<void> {
+    try {
+      await this.auditService.log({
+        userId: adminUserId,
+        action,
+        entity: 'HandymanProfile',
+        entityId: profileId,
+        details,
+      });
+    } catch (error) {
+      this.logger.error(`Failed to record ${action} for handyman profile ${profileId}: ${error}`);
+    }
   }
 
   async reviewDocument(
@@ -191,19 +320,77 @@ export class AdminVerificationService {
     adminUserId: string,
     dto: ReviewDocumentDto,
   ): Promise<IDocumentWithSignedUrl> {
-    const document = await this.documentRepo.findById(docId);
+    const reviewedUpdatedAt = dto.reviewedUpdatedAt ? new Date(dto.reviewedUpdatedAt) : undefined;
 
-    if (!document || document.handymanProfileId !== profileId) {
-      throw new ResourceNotFoundException('HandymanDocument', docId);
-    }
+    // The document update and, for a rejected required document, the profile's
+    // move to REJECTED commit atomically under the per-profile lock. So a failed
+    // audit write cannot strand the profile in DOCUMENTS_SUBMITTED, and a
+    // concurrent approve either sees this rejection or ran first. The profile is
+    // read under the same lock, so the rejection applies to the submission that
+    // exists *now*; a resubmission cannot interleave.
+    const { updated, rejection } = await this.prisma.withProfileLock(profileId, async (tx) => {
+      const document = await this.documentRepo.findById(docId, tx);
+      if (!document || document.handymanProfileId !== profileId) {
+        throw new ResourceNotFoundException('HandymanDocument', docId);
+      }
 
-    const updated = await this.documentRepo.update(docId, {
-      status: dto.status,
-      rejectionReason: dto.status === 'REJECTED' ? dto.rejectionReason : null,
-      reviewedBy: { connect: { id: adminUserId } },
-      reviewedAt: new Date(),
+      const profile = await this.profileRepo.findById(profileId, tx);
+      if (!profile) {
+        throw new ResourceNotFoundException('HandymanProfile', profileId);
+      }
+      // Documents are only reviewable while the profile is under review; after
+      // approval (VERIFIED) or while the handyman is editing, a review would
+      // change a document the decision no longer matches.
+      if (profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
+        throw new InvalidVerificationTransitionException(
+          profile.verificationStatus,
+          VerificationStatus.DOCUMENTS_SUBMITTED,
+        );
+      }
+      if (reviewedUpdatedAt && reviewedUpdatedAt.getTime() !== profile.updatedAt.getTime()) {
+        throw new StaleVerificationSubmissionException();
+      }
+
+      const updated = await this.documentRepo.update(
+        docId,
+        {
+          status: dto.status,
+          rejectionReason: dto.status === 'REJECTED' ? dto.rejectionReason : null,
+          reviewedBy: { connect: { id: adminUserId } },
+          reviewedAt: new Date(),
+        },
+        tx,
+      );
+
+      let rejection: { userId: string; reason: string } | null = null;
+      if (
+        dto.status === DocumentStatus.REJECTED &&
+        REQUIRED_HANDYMAN_DOCUMENT_TYPES.includes(updated.type) &&
+        profile.verificationStatus === VerificationStatus.DOCUMENTS_SUBMITTED
+      ) {
+        // Rejecting a required document while the profile is under review would
+        // strand the handyman (approval needs every required document approved
+        // and documents are locked for them until the profile leaves
+        // DOCUMENTS_SUBMITTED), so the profile goes back to REJECTED with the
+        // document's reason. Optional documents (PROOF_OF_ADDRESS) don't.
+        const reason = updated.rejectionReason ?? `${updated.type} was rejected`;
+        const moved = await this.profileRepo.transitionVerificationStatus(
+          profileId,
+          [VerificationStatus.DOCUMENTS_SUBMITTED],
+          VerificationStatus.REJECTED,
+          adminUserId,
+          reason,
+          profile.updatedAt,
+          tx,
+        );
+        if (moved) {
+          rejection = { userId: profile.userId, reason };
+        }
+      }
+      return { updated, rejection };
     });
 
+    // Committed. Everything below is audit/notification work.
     await this.auditService.log({
       userId: adminUserId,
       action: AUDIT_ACTIONS.DOCUMENT_REVIEW,
@@ -217,6 +404,27 @@ export class AdminVerificationService {
     // document" by action type would otherwise miss this one. Best-effort,
     // same reasoning as logDocumentAccess below.
     await this.logDocumentAccess(adminUserId, docId);
+
+    if (rejection) {
+      try {
+        const user = await this.loadUser(rejection.userId);
+        this.notify(
+          EVENTS.HANDYMAN_REJECTED,
+          new HandymanRejectedEvent(
+            rejection.userId,
+            profileId,
+            user.email,
+            user.username,
+            rejection.reason,
+          ),
+        );
+      } catch (error) {
+        this.logger.error(`Failed to notify handyman profile ${profileId} of rejection: ${error}`);
+      }
+      await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_REJECT, profileId, {
+        reason: rejection.reason,
+      });
+    }
 
     const { fileKey, ...rest } = updated;
     const fileUrl = await this.storage.getSignedUrl(fileKey, CACHE_TTL.FIVE_MINUTES);

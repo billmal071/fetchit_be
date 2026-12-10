@@ -3,7 +3,7 @@ import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam } from '@nestjs/swagger'
 import { UserRole } from '@prisma/client';
 import type { HandymanProfile } from '@prisma/client';
 import { AdminVerificationService } from './admin-verification.service';
-import { RejectHandymanDto, ReviewDocumentDto } from './dto';
+import { ApproveHandymanDto, RejectHandymanDto, ReviewDocumentDto } from './dto';
 import { Roles } from '@common/decorators/roles.decorator';
 import { CurrentUser } from '@common/decorators/current-user.decorator';
 import { ApiSuccessResponse, ApiPaginatedResponse, ApiErrorResponses } from '@/common/decorators';
@@ -12,6 +12,11 @@ import { PaginationDto } from '@common/dto/pagination.dto';
 import { IRequestUser } from '@common/interfaces';
 import type { IMeta, IDocumentWithSignedUrl } from '@common/interfaces';
 import { SUCCESS_MESSAGES } from '@common/constants';
+
+/** The profile version the admin loaded (already validated as an ISO date by the DTO). */
+function parseReviewedAt(value?: string): Date | undefined {
+  return value ? new Date(value) : undefined;
+}
 
 @ApiTags('Admin - Handyman Verification')
 @Controller('admin/handyman-verification')
@@ -60,8 +65,13 @@ export class AdminVerificationController {
   async approveHandyman(
     @Param('id') id: string,
     @CurrentUser() user: IRequestUser,
+    @Body() dto?: ApproveHandymanDto,
   ): Promise<{ data: HandymanProfile; message: string }> {
-    const data = await this.adminVerificationService.approveHandyman(id, user.id);
+    const data = await this.adminVerificationService.approveHandyman(
+      id,
+      user.id,
+      parseReviewedAt(dto?.reviewedUpdatedAt),
+    );
     return { data, message: SUCCESS_MESSAGES.HANDYMAN_APPROVED };
   }
 
@@ -79,7 +89,12 @@ export class AdminVerificationController {
     @Body() dto: RejectHandymanDto,
     @CurrentUser() user: IRequestUser,
   ): Promise<{ data: HandymanProfile; message: string }> {
-    const data = await this.adminVerificationService.rejectHandyman(id, user.id, dto);
+    const data = await this.adminVerificationService.rejectHandyman(
+      id,
+      user.id,
+      dto,
+      parseReviewedAt(dto.reviewedUpdatedAt),
+    );
     return { data, message: SUCCESS_MESSAGES.HANDYMAN_REJECTED };
   }
 
