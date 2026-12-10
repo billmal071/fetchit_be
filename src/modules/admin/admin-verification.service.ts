@@ -338,6 +338,15 @@ export class AdminVerificationService {
       if (!profile) {
         throw new ResourceNotFoundException('HandymanProfile', profileId);
       }
+      // Documents are only reviewable while the profile is under review; after
+      // approval (VERIFIED) or while the handyman is editing, a review would
+      // change a document the decision no longer matches.
+      if (profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
+        throw new InvalidVerificationTransitionException(
+          profile.verificationStatus,
+          VerificationStatus.DOCUMENTS_SUBMITTED,
+        );
+      }
       if (reviewedUpdatedAt && reviewedUpdatedAt.getTime() !== profile.updatedAt.getTime()) {
         throw new StaleVerificationSubmissionException();
       }

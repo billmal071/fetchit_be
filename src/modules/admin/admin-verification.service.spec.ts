@@ -592,16 +592,17 @@ describe('AdminVerificationService', () => {
         expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
       });
 
-      it('leaves the profile alone when it is not under review', async () => {
+      it('refuses to review a document once the profile is no longer under review', async () => {
         mockDocumentRepo.findById.mockResolvedValue(mockDocument);
-        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('SELFIE'));
         mockProfileRepo.findById.mockResolvedValue({
           ...mockProfile,
           verificationStatus: VerificationStatus.VERIFIED,
         });
 
-        await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
-
+        await expect(service.reviewDocument(profileId, 'doc-1', adminUserId, dto)).rejects.toThrow(
+          InvalidVerificationTransitionException,
+        );
+        expect(mockDocumentRepo.update).not.toHaveBeenCalled();
         expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
       });
 

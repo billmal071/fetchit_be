@@ -53,6 +53,10 @@ describe('PrismaService.withProfileLock', () => {
   it('takes the profile row lock first, then runs the callback in the same transaction', async () => {
     const order: string[] = [];
     const tx = {
+      $executeRawUnsafe: jest.fn(async (sql: string) => {
+        order.push(`set:${sql}`);
+        return 0;
+      }),
       $queryRaw: jest.fn(async (strings: TemplateStringsArray, id: string) => {
         order.push(`lock:${strings.join('?')}:${id}`);
         return [];
@@ -71,9 +75,10 @@ describe('PrismaService.withProfileLock', () => {
     });
 
     expect(result).toBe('done');
-    expect(order[0]).toMatch(/FOR UPDATE.*:p-1$/);
-    expect(order[0]).toContain('handyman_profiles');
-    expect(order[1]).toBe('fn');
+    expect(order[0]).toContain('lock_timeout');
+    expect(order[1]).toMatch(/FOR NO KEY UPDATE.*:p-1$/);
+    expect(order[1]).toContain('handyman_profiles');
+    expect(order[2]).toBe('fn');
     // Short transaction: bounded wait and runtime.
     expect($transaction.mock.calls[0][1]).toEqual({ maxWait: 5_000, timeout: 10_000 });
   });
@@ -81,7 +86,8 @@ describe('PrismaService.withProfileLock', () => {
   it('propagates callback errors so the transaction rolls back', async () => {
     const service = Object.create(PrismaService.prototype) as PrismaService;
     Object.assign(service, {
-      $transaction: async (fn: (t: unknown) => Promise<unknown>) => fn({ $queryRaw: jest.fn() }),
+      $transaction: async (fn: (t: unknown) => Promise<unknown>) =>
+        fn({ $queryRaw: jest.fn(), $executeRawUnsafe: jest.fn() }),
     });
     await expect(
       service.withProfileLock('p-1', async () => {

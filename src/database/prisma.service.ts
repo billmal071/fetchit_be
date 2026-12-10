@@ -136,7 +136,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
    * Serialise every KYC mutation for one handyman profile.
    *
    * Runs `fn` in a short interactive transaction that first takes a row lock
-   * (`SELECT ... FOR UPDATE`) on the profile. Upload, delete, submit, document
+   * (`SELECT ... FOR NO KEY UPDATE`) on the profile. Upload, delete, submit, document
    * review, approve and reject all go through here, so they queue per profile and
    * each re-reads the status/documents it depends on *after* acquiring the lock.
    *
@@ -152,7 +152,11 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   ): Promise<T> {
     return this.$transaction(
       async (tx) => {
-        await tx.$queryRaw`SELECT id FROM handyman_profiles WHERE id = ${profileId} FOR UPDATE`;
+        // Bound the wait so a stalled lock holder cannot pin pooled connections
+        // indefinitely. FOR NO KEY UPDATE serialises KYC paths just as well but
+        // does not block FK checks (FOR KEY SHARE) from other tables.
+        await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '5s'`);
+        await tx.$queryRaw`SELECT id FROM handyman_profiles WHERE id = ${profileId} FOR NO KEY UPDATE`;
         return fn(tx);
       },
       { maxWait: 5_000, timeout: 10_000 },
