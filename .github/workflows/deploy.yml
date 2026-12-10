@@ -145,15 +145,15 @@ jobs:
           key: node-modules-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'prisma/schema.prisma') }}
 
       - name: Run linter
-        run: pnpm lint
+        run: pnpm lint:check
 
       # `nest build` only compiles src/, and ESLint does not report type
       # errors, so scripts/ and neon.ts were never type-checked anywhere.
       - name: Type-check scripts
         run: pnpm typecheck:scripts
 
-      - name: Format code
-        run: pnpm format 
+      - name: Check formatting
+        run: pnpm format:check
 
   # ─── Test (parallel with lint) ─────────────────────────────────────────────
   test:
@@ -221,7 +221,17 @@ jobs:
       - name: Run database migrations
         run: pnpm db:migrate:deploy
 
+      # The shopping repository integration suite inserts and deletes rows, so
+      # it gets its own throwaway database on the service container instead of
+      # the migrated fetchit_test one. It is skipped unless this var is set.
+      - name: Create integration test database
+        run: |
+          PGPASSWORD=postgres psql -h localhost -U postgres -c 'CREATE DATABASE fetchit_integration'
+          DATABASE_URL=postgresql://postgres:postgres@localhost:5432/fetchit_integration pnpm db:migrate:deploy
+
       - name: Run tests
+        env:
+          SHOPPING_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/fetchit_integration
         run: pnpm test
 
   # ─── Security Audit ────────────────────────────────────────────────────────
