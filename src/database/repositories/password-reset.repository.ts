@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PasswordReset, Prisma } from '@prisma/client';
+import { BadRequestException } from '@/common/exceptions';
+import { ERROR_MESSAGES } from '@/common/constants';
 import { PrismaService } from '../prisma.service';
 import { IPasswordResetRepository, PasswordResetWithUser } from './interfaces';
 
@@ -90,16 +92,43 @@ export class PasswordResetRepository implements IPasswordResetRepository {
     userId: string,
     hashedPassword: string,
   ): Promise<void> {
-    await this.prisma.$transaction([
-      this.prisma.user.update({
+    await this.prisma.$transaction(async (tx) => {
+      // Atomic single-use consume: only one concurrent request can win.
+      const consumed = await tx.passwordReset.updateMany({
+        where: { id: tokenId, usedAt: null, expiresAt: { gt: new Date() } },
+        data: { usedAt: new Date() },
+      });
+      if (consumed.count === 0) {
+        const row = await tx.passwordReset.findUnique({ where: { id: tokenId } });
+        if (!row) throw new BadRequestException(ERROR_MESSAGES.TOKEN_INVALID);
+        throw new BadRequestException(
+          row.usedAt ? ERROR_MESSAGES.TOKEN_ALREADY_USED : ERROR_MESSAGES.TOKEN_EXPIRED,
+        );
+      }
+
+      await tx.user.update({
         where: { id: userId },
         data: { password: hashedPassword },
-      }),
-      this.prisma.passwordReset.update({
-        where: { id: tokenId },
-        data: { usedAt: new Date() },
-      }),
-    ]);
+      });
+
+      // tokensValidAfter also kills already-issued access tokens. It must be
+      // monotonic: a concurrent reset that sampled an older timestamp must not
+      // move the cutoff backwards and resurrect tokens a newer reset rejected.
+      const cutoff = new Date();
+      await tx.user.updateMany({
+        where: {
+          id: userId,
+          OR: [{ tokensValidAfter: null }, { tokensValidAfter: { lt: cutoff } }],
+        },
+        data: { tokensValidAfter: cutoff },
+      });
+
+      // A password reset must kill every existing session.
+      await tx.refreshSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    });
   }
 
   async deleteByUserId(userId: string): Promise<void> {

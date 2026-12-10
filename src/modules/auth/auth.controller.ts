@@ -190,6 +190,12 @@ export class AuthController {
     @CurrentUser() googleUser: IGoogleProfile,
     @Res() res: Response,
   ): Promise<void> {
+    // GoogleAuthGuard leaves the user empty when Google authentication fails.
+    if (!googleUser) {
+      res.redirect(this.oauthService.getFrontendErrorUrl('Google authentication failed'));
+      return;
+    }
+
     try {
       const { redirectUrl } = await this.oauthService.handleGoogleLogin({
         googleId: googleUser.googleId,
