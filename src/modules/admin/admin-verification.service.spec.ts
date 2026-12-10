@@ -12,6 +12,7 @@ import { BadRequestException } from '@common/exceptions/base.exception';
 import {
   ResourceNotFoundException,
   InvalidVerificationTransitionException,
+  StaleVerificationSubmissionException,
 } from '@common/exceptions/domain.exception';
 
 describe('AdminVerificationService', () => {
@@ -19,6 +20,7 @@ describe('AdminVerificationService', () => {
   let mockProfileRepo: Record<string, jest.Mock>;
   let mockDocumentRepo: Record<string, jest.Mock>;
   let mockPrisma: Record<string, Record<string, jest.Mock>>;
+  const mockTx = { __tx: true };
   let mockEventEmitter: { emit: jest.Mock };
   let mockAuditService: { log: jest.Mock };
   let mockStorage: { getSignedUrl: jest.Mock };
@@ -69,7 +71,10 @@ describe('AdminVerificationService', () => {
     mockPrisma = {
       user: { findUniqueOrThrow: jest.fn() },
       handymanProfile: { findMany: jest.fn(), count: jest.fn() },
-    };
+      // Runs the callback with a sentinel tx so tests can assert the repos were
+      // called inside the lock.
+      withProfileLock: jest.fn((_id: string, fn: (tx: unknown) => unknown) => fn(mockTx)),
+    } as unknown as typeof mockPrisma;
 
     mockEventEmitter = { emit: jest.fn() };
     mockAuditService = { log: jest.fn() };
@@ -149,8 +154,9 @@ describe('AdminVerificationService', () => {
         verificationStatus: VerificationStatus.VERIFIED,
       };
       mockProfileRepo.findById
-        .mockResolvedValueOnce(mockProfile)
-        .mockResolvedValueOnce(verifiedProfile);
+        .mockResolvedValueOnce(mockProfile) // pre-lock read
+        .mockResolvedValueOnce(mockProfile) // re-read under the lock
+        .mockResolvedValueOnce(verifiedProfile); // reload
       mockDocumentRepo.findByProfileId.mockResolvedValue(approvedDocs);
       mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
@@ -165,7 +171,10 @@ describe('AdminVerificationService', () => {
         adminUserId,
         null,
         mockProfile.updatedAt,
+        mockTx,
       );
+      expect(mockPrisma.withProfileLock).toHaveBeenCalledWith(profileId, expect.any(Function));
+      expect(mockDocumentRepo.findByProfileId).toHaveBeenCalledWith(profileId, mockTx);
       expect(mockEventEmitter.emit).toHaveBeenCalledWith(
         EVENTS.HANDYMAN_VERIFIED,
         expect.objectContaining({
@@ -198,9 +207,7 @@ describe('AdminVerificationService', () => {
     });
 
     it('loses the race cleanly: no event and no audit when the conditional update matches nothing', async () => {
-      mockProfileRepo.findById
-        .mockResolvedValueOnce(mockProfile)
-        .mockResolvedValueOnce({ ...mockProfile, verificationStatus: VerificationStatus.VERIFIED });
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
       mockDocumentRepo.findByProfileId.mockResolvedValue(approvedDocs);
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
       mockProfileRepo.transitionVerificationStatus.mockResolvedValue(false);
@@ -221,6 +228,55 @@ describe('AdminVerificationService', () => {
 
       await expect(service.approveHandyman(profileId, adminUserId)).resolves.toBeDefined();
       expect(mockEventEmitter.emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-validates under the lock: a document rejected after the first read blocks approval', async () => {
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+      // Documents as seen under the lock: the ID was rejected by another admin.
+      mockDocumentRepo.findByProfileId.mockResolvedValue([
+        { ...approvedDocs[0], status: 'REJECTED' },
+        approvedDocs[1],
+      ]);
+
+      await expect(service.approveHandyman(profileId, adminUserId)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(mockDocumentRepo.findByProfileId).toHaveBeenCalledWith(profileId, mockTx);
+      expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+      expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('409s a stale approve: the profile was resubmitted after the admin loaded it', async () => {
+      const reviewed = new Date('2026-01-01T00:00:00.000Z');
+      mockProfileRepo.findById.mockResolvedValue(mockProfile); // updatedAt != reviewed
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+      mockDocumentRepo.findByProfileId.mockResolvedValue(approvedDocs);
+
+      await expect(service.approveHandyman(profileId, adminUserId, reviewed)).rejects.toThrow(
+        StaleVerificationSubmissionException,
+      );
+      expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+      expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('accepts an approve carrying the current reviewed version', async () => {
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+      mockDocumentRepo.findByProfileId.mockResolvedValue(approvedDocs);
+      mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+
+      await service.approveHandyman(profileId, adminUserId, new Date(mockProfile.updatedAt));
+
+      expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
+        profileId,
+        [VerificationStatus.DOCUMENTS_SUBMITTED],
+        VerificationStatus.VERIFIED,
+        adminUserId,
+        null,
+        mockProfile.updatedAt,
+        mockTx,
+      );
     });
 
     it('should throw ResourceNotFoundException when profile not found', async () => {
@@ -266,6 +322,7 @@ describe('AdminVerificationService', () => {
 
       mockProfileRepo.findById
         .mockResolvedValueOnce(mockProfile)
+        .mockResolvedValueOnce(mockProfile)
         .mockResolvedValueOnce(rejectedProfile);
       mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
@@ -280,6 +337,7 @@ describe('AdminVerificationService', () => {
         adminUserId,
         dto.reason,
         mockProfile.updatedAt,
+        mockTx,
       );
       expect(mockEventEmitter.emit).toHaveBeenCalledWith(
         EVENTS.HANDYMAN_REJECTED,
@@ -291,6 +349,22 @@ describe('AdminVerificationService', () => {
           reason: dto.reason,
         }),
       );
+    });
+
+    it('409s a stale reject: the admin reviewed an older submission than the current one', async () => {
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+
+      await expect(
+        service.rejectHandyman(
+          profileId,
+          adminUserId,
+          { reason: 'old page' },
+          new Date('2026-01-01T00:00:00.000Z'),
+        ),
+      ).rejects.toThrow(StaleVerificationSubmissionException);
+      expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+      expect(mockEventEmitter.emit).not.toHaveBeenCalled();
     });
 
     it('should throw ResourceNotFoundException when profile not found', async () => {
@@ -314,9 +388,7 @@ describe('AdminVerificationService', () => {
     });
 
     it('loses the race cleanly: no event when the conditional update matches nothing', async () => {
-      mockProfileRepo.findById
-        .mockResolvedValueOnce(mockProfile)
-        .mockResolvedValueOnce({ ...mockProfile, verificationStatus: VerificationStatus.VERIFIED });
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
       mockProfileRepo.transitionVerificationStatus.mockResolvedValue(false);
 
@@ -355,6 +427,10 @@ describe('AdminVerificationService', () => {
   });
 
   describe('reviewDocument', () => {
+    beforeEach(() => {
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+    });
+
     it('should update document status to APPROVED', async () => {
       const dto = { status: 'APPROVED' as const };
       const updatedDoc = { ...mockDocument, status: 'APPROVED', reviewedAt: new Date() };
@@ -366,12 +442,16 @@ describe('AdminVerificationService', () => {
 
       expect(result).not.toHaveProperty('fileKey');
       expect(result.fileUrl).toBe(`https://files.test/${updatedDoc.fileKey}?signed=1`);
-      expect(mockDocumentRepo.update).toHaveBeenCalledWith('doc-1', {
-        status: 'APPROVED',
-        rejectionReason: null,
-        reviewedBy: { connect: { id: adminUserId } },
-        reviewedAt: expect.any(Date),
-      });
+      expect(mockDocumentRepo.update).toHaveBeenCalledWith(
+        'doc-1',
+        {
+          status: 'APPROVED',
+          rejectionReason: null,
+          reviewedBy: { connect: { id: adminUserId } },
+          reviewedAt: expect.any(Date),
+        },
+        mockTx,
+      );
       // Both the decision and the resulting document access are logged —
       // separately, so a query by action type finds either (finding from
       // review).
@@ -416,12 +496,16 @@ describe('AdminVerificationService', () => {
 
       expect(result).not.toHaveProperty('fileKey');
       expect(result.fileUrl).toBe(`https://files.test/${updatedDoc.fileKey}?signed=1`);
-      expect(mockDocumentRepo.update).toHaveBeenCalledWith('doc-1', {
-        status: 'REJECTED',
-        rejectionReason: 'Blurry image',
-        reviewedBy: { connect: { id: adminUserId } },
-        reviewedAt: expect.any(Date),
-      });
+      expect(mockDocumentRepo.update).toHaveBeenCalledWith(
+        'doc-1',
+        {
+          status: 'REJECTED',
+          rejectionReason: 'Blurry image',
+          reviewedBy: { connect: { id: adminUserId } },
+          reviewedAt: expect.any(Date),
+        },
+        mockTx,
+      );
     });
 
     describe('rejecting a required document while the profile is under review', () => {
@@ -449,7 +533,10 @@ describe('AdminVerificationService', () => {
           VerificationStatus.REJECTED,
           adminUserId,
           'Unreadable',
+          mockProfile.updatedAt,
+          mockTx,
         );
+        expect(mockPrisma.withProfileLock).toHaveBeenCalledWith(profileId, expect.any(Function));
         expect(mockEventEmitter.emit).toHaveBeenCalledWith(
           EVENTS.HANDYMAN_REJECTED,
           expect.objectContaining({ handymanProfileId: profileId, reason: 'Unreadable' }),
@@ -457,6 +544,43 @@ describe('AdminVerificationService', () => {
         expect(mockAuditService.log).toHaveBeenCalledWith(
           expect.objectContaining({ action: 'HANDYMAN_REJECT', entityId: profileId }),
         );
+      });
+
+      it('rejects the profile even if the DOCUMENT_REVIEW audit write fails', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
+        mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+        mockAuditService.log.mockRejectedValue(new Error('audit down'));
+
+        await expect(service.reviewDocument(profileId, 'doc-1', adminUserId, dto)).rejects.toThrow(
+          'audit down',
+        );
+
+        // The essential transition ran (inside the lock) before any audit work.
+        expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
+          profileId,
+          [VerificationStatus.DOCUMENTS_SUBMITTED],
+          VerificationStatus.REJECTED,
+          adminUserId,
+          'Unreadable',
+          mockProfile.updatedAt,
+          mockTx,
+        );
+      });
+
+      it('refuses (409) to act on a submission newer than the one the admin reviewed', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+
+        await expect(
+          service.reviewDocument(profileId, 'doc-1', adminUserId, {
+            ...dto,
+            reviewedUpdatedAt: '2026-01-01T00:00:00.000Z',
+          }),
+        ).rejects.toThrow(StaleVerificationSubmissionException);
+
+        expect(mockDocumentRepo.update).not.toHaveBeenCalled();
+        expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+        expect(mockEventEmitter.emit).not.toHaveBeenCalled();
       });
 
       it('leaves the profile alone for an optional document', async () => {

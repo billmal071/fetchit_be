@@ -45,15 +45,24 @@ describe('AdminVerificationController', () => {
 
   it('approveHandyman calls service with id and admin id', async () => {
     const result = await controller.approveHandyman('p1', admin);
-    expect(service.approveHandyman).toHaveBeenCalledWith('p1', 'admin1');
+    expect(service.approveHandyman).toHaveBeenCalledWith('p1', 'admin1', undefined);
     expect(result.message).toBe(SUCCESS_MESSAGES.HANDYMAN_APPROVED);
   });
 
   it('rejectHandyman calls service with id, admin id, and dto', async () => {
     const dto: RejectHandymanDto = { reason: 'Invalid docs' };
     const result = await controller.rejectHandyman('p1', dto, admin);
-    expect(service.rejectHandyman).toHaveBeenCalledWith('p1', 'admin1', dto);
+    expect(service.rejectHandyman).toHaveBeenCalledWith('p1', 'admin1', dto, undefined);
     expect(result.message).toBe(SUCCESS_MESSAGES.HANDYMAN_REJECTED);
+  });
+
+  it('passes the reviewed version through approve and reject', async () => {
+    const reviewed = '2026-01-15T10:30:00.000Z';
+    await controller.approveHandyman('p1', admin, { reviewedUpdatedAt: reviewed });
+    expect(service.approveHandyman).toHaveBeenCalledWith('p1', 'admin1', new Date(reviewed));
+    const dto: RejectHandymanDto = { reason: 'x', reviewedUpdatedAt: reviewed };
+    await controller.rejectHandyman('p1', dto, admin);
+    expect(service.rejectHandyman).toHaveBeenCalledWith('p1', 'admin1', dto, new Date(reviewed));
   });
 
   it('reviewDocument calls service with all params', async () => {

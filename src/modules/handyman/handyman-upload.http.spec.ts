@@ -71,7 +71,10 @@ const profileRepo = {
     { provide: HANDYMAN_DOCUMENT_REPOSITORY, useValue: documentRepo },
     { provide: SERVICE_REQUEST_REPOSITORY, useValue: {} },
     { provide: SERVICE_REQUEST_APPLICATION_REPOSITORY, useValue: {} },
-    { provide: PrismaService, useValue: {} },
+    {
+      provide: PrismaService,
+      useValue: { withProfileLock: (_id: string, fn: (tx: unknown) => unknown) => fn({}) },
+    },
     { provide: StorageService, useValue: storageStub },
     { provide: AuditService, useValue: auditStub },
     { provide: FeatureFlagService, useValue: { isEnabledFor: async () => true } },

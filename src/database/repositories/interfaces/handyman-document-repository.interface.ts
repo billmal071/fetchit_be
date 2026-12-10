@@ -14,7 +14,24 @@ export interface IHandymanDocumentRepository extends IBaseRepository<
   /**
    * Find all documents for a handyman profile
    */
-  findByProfileId(handymanProfileId: string): Promise<HandymanDocument[]>;
+  findByProfileId(
+    handymanProfileId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<HandymanDocument[]>;
+
+  // The methods below accept an optional transaction client so callers holding
+  // the per-profile lock (PrismaService.withProfileLock) stay inside it.
+  create(
+    data: Prisma.HandymanDocumentCreateInput,
+    tx?: Prisma.TransactionClient,
+  ): Promise<HandymanDocument>;
+  findById(id: string, tx?: Prisma.TransactionClient): Promise<HandymanDocument | null>;
+  update(
+    id: string,
+    data: Prisma.HandymanDocumentUpdateInput,
+    tx?: Prisma.TransactionClient,
+  ): Promise<HandymanDocument>;
+  delete(id: string, tx?: Prisma.TransactionClient): Promise<void>;
 
   /**
    * Delete a document by ID and profile ID (ensures ownership).
@@ -25,6 +42,7 @@ export interface IHandymanDocumentRepository extends IBaseRepository<
     id: string,
     handymanProfileId: string,
     allowedProfileStatuses: VerificationStatus[],
+    tx?: Prisma.TransactionClient,
   ): Promise<boolean>;
 }
 

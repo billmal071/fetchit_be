@@ -17,6 +17,9 @@ export interface IHandymanProfileRepository extends IBaseRepository<
    */
   findByUserId(userId: string): Promise<HandymanProfile | null>;
 
+  /** Same as the base `findById`, optionally inside a caller's transaction. */
+  findById(id: string, tx?: Prisma.TransactionClient): Promise<HandymanProfile | null>;
+
   /**
    * Return the handyman profile for a user, creating a default UNVERIFIED
    * profile if none exists yet. Idempotent and safe under concurrent
@@ -52,6 +55,7 @@ export interface IHandymanProfileRepository extends IBaseRepository<
     reviewedById?: string,
     rejectionReason?: string | null,
     expectedUpdatedAt?: Date,
+    tx?: Prisma.TransactionClient,
   ): Promise<boolean>;
 }
 

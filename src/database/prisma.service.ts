@@ -132,6 +132,33 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     }
   }
 
+  /**
+   * Serialise every KYC mutation for one handyman profile.
+   *
+   * Runs `fn` in a short interactive transaction that first takes a row lock
+   * (`SELECT ... FOR UPDATE`) on the profile. Upload, delete, submit, document
+   * review, approve and reject all go through here, so they queue per profile and
+   * each re-reads the status/documents it depends on *after* acquiring the lock.
+   *
+   * Lock ordering: this is the only lock the KYC paths take, and nothing inside
+   * `fn` may lock another profile row, so lock-order deadlocks cannot occur. Keep
+   * `fn` to DB work only: no storage, email or other network I/O while it is held.
+   * Interactive transactions are supported by the Neon driver adapter (the whole
+   * transaction is pinned to one pooled connection).
+   */
+  async withProfileLock<T>(
+    profileId: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return this.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM handyman_profiles WHERE id = ${profileId} FOR UPDATE`;
+        return fn(tx);
+      },
+      { maxWait: 5_000, timeout: 10_000 },
+    );
+  }
+
   async onModuleDestroy(): Promise<void> {
     await this.$disconnect();
 

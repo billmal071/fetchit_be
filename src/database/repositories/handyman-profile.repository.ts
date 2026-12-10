@@ -29,8 +29,8 @@ export class HandymanProfileRepository implements IHandymanProfileRepository {
     return this.prisma.handymanProfile.create({ data });
   }
 
-  async findById(id: string): Promise<HandymanProfile | null> {
-    return this.prisma.handymanProfile.findUnique({
+  async findById(id: string, tx?: Prisma.TransactionClient): Promise<HandymanProfile | null> {
+    return (tx ?? this.prisma).handymanProfile.findUnique({
       where: { id },
     });
   }
@@ -140,10 +140,11 @@ export class HandymanProfileRepository implements IHandymanProfileRepository {
     reviewedById?: string,
     rejectionReason?: string | null,
     expectedUpdatedAt?: Date,
+    tx?: Prisma.TransactionClient,
   ): Promise<boolean> {
     // The expected current status is part of the WHERE, so concurrent
     // transitions cannot both succeed: exactly one UPDATE matches a row.
-    const { count } = await this.prisma.handymanProfile.updateMany({
+    const { count } = await (tx ?? this.prisma).handymanProfile.updateMany({
       where: {
         id,
         verificationStatus: { in: from },

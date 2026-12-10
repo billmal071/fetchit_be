@@ -293,28 +293,36 @@ export class HandymanService {
 
     let document: HandymanDocument;
     try {
-      document = await this.documentRepo.create({
-        handymanProfile: { connect: { id: profile.id } },
-        type,
-        fileKey: stored.key,
-        fileName: sanitizeFileName(file.originalname, `${type.toLowerCase()}.${sniffed.extension}`),
+      // Status is re-checked under the per-profile lock, in the same
+      // transaction as the insert. A submit/approve either committed before us
+      // (we refuse and write nothing) or waits for us (it then sees this row).
+      // So an upload can never land on, or delete a document from, a profile
+      // that has already been submitted.
+      document = await this.prisma.withProfileLock(profile.id, async (tx) => {
+        const current = await this.profileRepo.findById(profile.id, tx);
+        if (!current) {
+          throw new HandymanProfileNotFoundException();
+        }
+        this.assertDocumentsEditable(current.verificationStatus);
+        return this.documentRepo.create(
+          {
+            handymanProfile: { connect: { id: profile.id } },
+            type,
+            fileKey: stored.key,
+            fileName: sanitizeFileName(
+              file.originalname,
+              `${type.toLowerCase()}.${sniffed.extension}`,
+            ),
+          },
+          tx,
+        );
       });
     } catch (error) {
-      // Do not leave an orphaned object behind if the row could not be written.
+      // No row was committed, so the object just stored is an orphan: remove it.
       // StorageService.delete swallows and logs its own failures, so cleanup
-      // can never mask the database error we are about to rethrow.
+      // can never mask the error we are about to rethrow.
       await this.storage.delete(stored.key);
       throw error;
-    }
-
-    // Narrow the upload-vs-submit/approve race: if the profile left an
-    // editable status while the file was being stored, undo the upload rather
-    // than leave a document nobody reviewed on a profile under review.
-    const latest = await this.profileRepo.findById(profile.id);
-    if (latest && !EDITABLE_DOCUMENT_STATUSES.includes(latest.verificationStatus)) {
-      await this.documentRepo.delete(document.id);
-      await this.storage.delete(stored.key);
-      this.assertDocumentsEditable(latest.verificationStatus);
     }
 
     return this.toSignedDocument(document);
@@ -351,29 +359,35 @@ export class HandymanService {
     }
     this.assertDocumentsEditable(profile.verificationStatus);
 
-    const document = await this.documentRepo.findById(documentId);
-    if (!document || document.handymanProfileId !== profile.id) {
-      throw new ResourceNotFoundException('HandymanDocument', documentId);
-    }
-
-    const deleted = await this.documentRepo.deleteByIdAndProfileId(
-      documentId,
-      profile.id,
-      EDITABLE_DOCUMENT_STATUSES,
-    );
-    if (!deleted) {
-      // Either already gone, or the profile left an editable status after the
-      // check above (the delete itself is conditional on it).
-      const latest = await this.profileRepo.findById(profile.id);
-      if (latest) {
-        this.assertDocumentsEditable(latest.verificationStatus);
+    // Status check, ownership check and delete all happen under the per-profile
+    // lock, so a concurrent submit/approve cannot slip between them.
+    const fileKey = await this.prisma.withProfileLock(profile.id, async (tx) => {
+      const current = await this.profileRepo.findById(profile.id, tx);
+      if (!current) {
+        throw new HandymanProfileNotFoundException();
       }
-      throw new ResourceNotFoundException('HandymanDocument', documentId);
-    }
+      this.assertDocumentsEditable(current.verificationStatus);
 
-    // After the row: a failed storage delete leaves an orphan object (which
-    // StorageService logs), never a row pointing at a missing file.
-    await this.storage.delete(document.fileKey);
+      const document = await this.documentRepo.findById(documentId, tx);
+      if (!document || document.handymanProfileId !== profile.id) {
+        throw new ResourceNotFoundException('HandymanDocument', documentId);
+      }
+      const deleted = await this.documentRepo.deleteByIdAndProfileId(
+        documentId,
+        profile.id,
+        EDITABLE_DOCUMENT_STATUSES,
+        tx,
+      );
+      if (!deleted) {
+        throw new ResourceNotFoundException('HandymanDocument', documentId);
+      }
+      return document.fileKey;
+    });
+
+    // Only after the row's deletion has committed: a failed storage delete
+    // leaves an orphan object (which StorageService logs), never a row pointing
+    // at a missing file, and a rolled-back delete never loses the object.
+    await this.storage.delete(fileKey);
   }
 
   async submitDocuments(userId: string): Promise<HandymanProfile> {
@@ -387,43 +401,54 @@ export class HandymanService {
       VerificationStatus.REJECTED,
     ];
 
-    if (!allowedStatuses.includes(profile.verificationStatus)) {
-      throw new InvalidVerificationTransitionException(
-        profile.verificationStatus,
-        VerificationStatus.DOCUMENTS_SUBMITTED,
-      );
-    }
-
-    // A rejected document does not count: after a rejection the handyman has
-    // to replace it, not resubmit the same file.
-    const documents = await this.documentRepo.findByProfileId(profile.id);
-    const present = new Set(
-      documents.filter((d) => d.status !== DocumentStatus.REJECTED).map((d) => d.type),
-    );
-    const missing = REQUIRED_HANDYMAN_DOCUMENT_TYPES.filter((type) => !present.has(type));
-    if (missing.length) {
-      throw new BadRequestException(
-        `Missing required documents: ${missing.join(', ')}. Rejected documents must be replaced.`,
-      );
-    }
-
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { id: userId },
       select: { email: true },
     });
 
-    const moved = await this.profileRepo.transitionVerificationStatus(
-      profile.id,
-      allowedStatuses,
-      VerificationStatus.DOCUMENTS_SUBMITTED,
-    );
-    if (!moved) {
-      // A concurrent submit already moved it.
-      throw new InvalidVerificationTransitionException(
-        'CHANGED_CONCURRENTLY',
-        VerificationStatus.DOCUMENTS_SUBMITTED,
+    // Status and documents are read under the per-profile lock, so uploads and
+    // deletes cannot change the set between validation and the transition.
+    await this.prisma.withProfileLock(profile.id, async (tx) => {
+      const current = await this.profileRepo.findById(profile.id, tx);
+      if (!current) {
+        throw new HandymanProfileNotFoundException();
+      }
+      if (!allowedStatuses.includes(current.verificationStatus)) {
+        throw new InvalidVerificationTransitionException(
+          current.verificationStatus,
+          VerificationStatus.DOCUMENTS_SUBMITTED,
+        );
+      }
+
+      // A rejected document does not count: after a rejection the handyman has
+      // to replace it, not resubmit the same file.
+      const documents = await this.documentRepo.findByProfileId(profile.id, tx);
+      const present = new Set(
+        documents.filter((d) => d.status !== DocumentStatus.REJECTED).map((d) => d.type),
       );
-    }
+      const missing = REQUIRED_HANDYMAN_DOCUMENT_TYPES.filter((type) => !present.has(type));
+      if (missing.length) {
+        throw new BadRequestException(
+          `Missing required documents: ${missing.join(', ')}. Rejected documents must be replaced.`,
+        );
+      }
+
+      const moved = await this.profileRepo.transitionVerificationStatus(
+        profile.id,
+        allowedStatuses,
+        VerificationStatus.DOCUMENTS_SUBMITTED,
+        undefined,
+        undefined,
+        undefined,
+        tx,
+      );
+      if (!moved) {
+        throw new InvalidVerificationTransitionException(
+          'CHANGED_CONCURRENTLY',
+          VerificationStatus.DOCUMENTS_SUBMITTED,
+        );
+      }
+    });
 
     this.eventEmitter.emit(
       EVENTS.HANDYMAN_DOCUMENTS_SUBMITTED,

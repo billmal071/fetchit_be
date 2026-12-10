@@ -1,7 +1,8 @@
-import { IsIn, IsString, IsNotEmpty, ValidateIf } from 'class-validator';
+import { IsIn, IsString, IsNotEmpty, ValidateIf, IsOptional, IsDateString } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { DocumentStatus } from '@prisma/client';
+import { REVIEWED_UPDATED_AT_DESCRIPTION } from './approve-handyman.dto';
 
 export class ReviewDocumentDto {
   @ApiProperty({
@@ -23,4 +24,12 @@ export class ReviewDocumentDto {
   @IsNotEmpty({ message: 'A reason is required when rejecting a document' })
   @IsString()
   rejectionReason?: string;
+
+  @ApiPropertyOptional({
+    description: REVIEWED_UPDATED_AT_DESCRIPTION,
+    example: '2026-01-15T10:30:00.000Z',
+  })
+  @IsOptional()
+  @IsDateString()
+  reviewedUpdatedAt?: string;
 }

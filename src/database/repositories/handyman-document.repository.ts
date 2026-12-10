@@ -7,18 +7,24 @@ import { IHandymanDocumentRepository } from './interfaces';
 export class HandymanDocumentRepository implements IHandymanDocumentRepository {
   constructor(private readonly prisma: PrismaService) {}
 
-  async create(data: Prisma.HandymanDocumentCreateInput): Promise<HandymanDocument> {
-    return this.prisma.handymanDocument.create({ data });
+  async create(
+    data: Prisma.HandymanDocumentCreateInput,
+    tx?: Prisma.TransactionClient,
+  ): Promise<HandymanDocument> {
+    return (tx ?? this.prisma).handymanDocument.create({ data });
   }
 
-  async findById(id: string): Promise<HandymanDocument | null> {
-    return this.prisma.handymanDocument.findUnique({
+  async findById(id: string, tx?: Prisma.TransactionClient): Promise<HandymanDocument | null> {
+    return (tx ?? this.prisma).handymanDocument.findUnique({
       where: { id },
     });
   }
 
-  async findByProfileId(handymanProfileId: string): Promise<HandymanDocument[]> {
-    return this.prisma.handymanDocument.findMany({
+  async findByProfileId(
+    handymanProfileId: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<HandymanDocument[]> {
+    return (tx ?? this.prisma).handymanDocument.findMany({
       where: { handymanProfileId },
     });
   }
@@ -39,25 +45,30 @@ export class HandymanDocumentRepository implements IHandymanDocumentRepository {
     return this.prisma.handymanDocument.count({ where });
   }
 
-  async update(id: string, data: Prisma.HandymanDocumentUpdateInput): Promise<HandymanDocument> {
-    return this.prisma.handymanDocument.update({
+  async update(
+    id: string,
+    data: Prisma.HandymanDocumentUpdateInput,
+    tx?: Prisma.TransactionClient,
+  ): Promise<HandymanDocument> {
+    return (tx ?? this.prisma).handymanDocument.update({
       where: { id },
       data,
     });
   }
 
-  async delete(id: string): Promise<void> {
-    await this.prisma.handymanDocument.delete({ where: { id } });
+  async delete(id: string, tx?: Prisma.TransactionClient): Promise<void> {
+    await (tx ?? this.prisma).handymanDocument.delete({ where: { id } });
   }
 
   async deleteByIdAndProfileId(
     id: string,
     handymanProfileId: string,
     allowedProfileStatuses: VerificationStatus[],
+    tx?: Prisma.TransactionClient,
   ): Promise<boolean> {
     // The profile status is part of the same statement, so a submit that lands
     // between the caller's check and this delete cannot be undercut.
-    const { count } = await this.prisma.handymanDocument.deleteMany({
+    const { count } = await (tx ?? this.prisma).handymanDocument.deleteMany({
       where: {
         id,
         handymanProfileId,

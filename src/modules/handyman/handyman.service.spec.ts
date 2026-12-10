@@ -34,6 +34,7 @@ describe('HandymanService', () => {
   let mockApplicationRepo: Record<string, jest.Mock>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let mockPrisma: any;
+  const mockTx = { __tx: true };
   let mockEventEmitter: { emit: jest.Mock };
   let mockStorage: Record<string, jest.Mock>;
 
@@ -133,6 +134,9 @@ describe('HandymanService', () => {
       // pre-existing test (written before that re-check existed) keeps
       // passing unless a test overrides this to exercise the race.
       $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(mockPrisma)),
+      // Per-profile KYC lock: runs the callback with a sentinel tx so tests can
+      // assert repos were called inside it.
+      withProfileLock: jest.fn((_id: string, fn: (tx: unknown) => unknown) => fn(mockTx)),
     };
 
     mockEventEmitter = { emit: jest.fn() };
@@ -407,6 +411,11 @@ describe('HandymanService', () => {
     const pdf = Buffer.concat([Buffer.from('%PDF-1.7'), Buffer.alloc(16)]);
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
 
+    beforeEach(() => {
+      // Status as re-read under the per-profile lock.
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+    });
+
     it.each([VerificationStatus.DOCUMENTS_SUBMITTED, VerificationStatus.VERIFIED])(
       'refuses an upload while %s',
       async (verificationStatus) => {
@@ -423,13 +432,15 @@ describe('HandymanService', () => {
       },
     );
 
-    it('undoes the upload when the profile was submitted while the file was being stored', async () => {
+    it('writes nothing and cleans up the stored object when a submit won the lock first', async () => {
+      // Pre-check saw an editable profile; by the time the upload holds the lock
+      // the submit has committed. The row must never be created (so there is
+      // nothing to delete from the submitted set), only the new object removed.
       mockProfileRepo.findByUserId.mockResolvedValue(mockProfile);
       mockProfileRepo.findById.mockResolvedValue({
         ...mockProfile,
         verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED,
       });
-      mockDocumentRepo.create.mockResolvedValue(mockDocument);
 
       await expect(
         service.uploadDocumentFile(userId, 'SELFIE', {
@@ -438,8 +449,23 @@ describe('HandymanService', () => {
           mimetype: 'application/pdf',
         }),
       ).rejects.toThrow(ForbiddenException);
-      expect(mockDocumentRepo.delete).toHaveBeenCalledWith(mockDocument.id);
-      expect(mockStorage.delete).toHaveBeenCalled();
+
+      expect(mockPrisma.withProfileLock).toHaveBeenCalledWith(profileId, expect.any(Function));
+      expect(mockProfileRepo.findById).toHaveBeenCalledWith(profileId, mockTx);
+      expect(mockDocumentRepo.create).not.toHaveBeenCalled();
+      expect(mockDocumentRepo.delete).not.toHaveBeenCalled();
+      const uploaded = mockStorage.upload.mock.calls[0][0];
+      expect(mockStorage.delete).toHaveBeenCalledWith(uploaded.key);
+    });
+
+    it('creates the row inside the lock transaction', async () => {
+      mockProfileRepo.findByUserId.mockResolvedValue(mockProfile);
+      mockDocumentRepo.create.mockResolvedValue(mockDocument);
+
+      await service.uploadDocumentFile(userId, 'SELFIE', { buffer: png });
+
+      expect(mockDocumentRepo.create).toHaveBeenCalledWith(expect.anything(), mockTx);
+      expect(mockStorage.delete).not.toHaveBeenCalled();
     });
 
     it('sniffs the bytes, generates its own key, and records the document', async () => {
@@ -463,6 +489,7 @@ describe('HandymanService', () => {
           type: 'GOVERNMENT_ID',
           fileKey: uploaded.key,
         }),
+        mockTx,
       );
 
       // Bug #17: the raw key never reaches the response, a signed URL does —
@@ -541,6 +568,10 @@ describe('HandymanService', () => {
       verificationStatus: VerificationStatus.PROFILE_COMPLETE,
     };
 
+    beforeEach(() => {
+      mockProfileRepo.findById.mockResolvedValue(profileComplete);
+    });
+
     it('deletes the row and then the stored object', async () => {
       mockProfileRepo.findByUserId.mockResolvedValue(profileComplete);
       mockDocumentRepo.findById.mockResolvedValue(mockDocument);
@@ -548,11 +579,21 @@ describe('HandymanService', () => {
 
       await service.deleteDocument(userId, 'doc-1');
 
-      expect(mockDocumentRepo.deleteByIdAndProfileId).toHaveBeenCalledWith('doc-1', profileId, [
-        VerificationStatus.UNVERIFIED,
-        VerificationStatus.PROFILE_COMPLETE,
-        VerificationStatus.REJECTED,
-      ]);
+      expect(mockDocumentRepo.deleteByIdAndProfileId).toHaveBeenCalledWith(
+        'doc-1',
+        profileId,
+        [
+          VerificationStatus.UNVERIFIED,
+          VerificationStatus.PROFILE_COMPLETE,
+          VerificationStatus.REJECTED,
+        ],
+        mockTx,
+      );
+      expect(mockPrisma.withProfileLock).toHaveBeenCalledWith(profileId, expect.any(Function));
+      // The stored object goes only after the locked transaction has finished.
+      expect(mockPrisma.withProfileLock.mock.invocationCallOrder[0]).toBeLessThan(
+        mockStorage.delete.mock.invocationCallOrder[0],
+      );
       expect(mockStorage.delete).toHaveBeenCalledWith(mockDocument.fileKey);
     });
 
@@ -584,16 +625,16 @@ describe('HandymanService', () => {
       expect(mockStorage.delete).not.toHaveBeenCalled();
     });
 
-    it('403s, not 404s, when the profile was submitted between the check and the conditional delete', async () => {
+    it('403s and deletes nothing when the profile was submitted before the delete got the lock', async () => {
       mockProfileRepo.findByUserId.mockResolvedValue(profileComplete);
       mockProfileRepo.findById.mockResolvedValue({
         ...mockProfile,
         verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED,
       });
       mockDocumentRepo.findById.mockResolvedValue(mockDocument);
-      mockDocumentRepo.deleteByIdAndProfileId.mockResolvedValue(false);
 
       await expect(service.deleteDocument(userId, 'doc-1')).rejects.toThrow(ForbiddenException);
+      expect(mockDocumentRepo.deleteByIdAndProfileId).not.toHaveBeenCalled();
       expect(mockStorage.delete).not.toHaveBeenCalled();
     });
 
@@ -624,13 +665,20 @@ describe('HandymanService', () => {
     const idDoc = { ...mockDocument, id: 'd1', type: 'GOVERNMENT_ID', status: 'PENDING' };
     const selfie = { ...mockDocument, id: 'd2', type: 'SELFIE', status: 'PENDING' };
 
+    beforeEach(() => {
+      // Status as re-read under the per-profile lock.
+      mockProfileRepo.findById.mockResolvedValue(profileComplete);
+    });
+
     it('should transition to DOCUMENTS_SUBMITTED when the required documents are present', async () => {
       const submittedProfile = {
         ...mockProfile,
         verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED,
       };
       mockProfileRepo.findByUserId.mockResolvedValue(profileComplete);
-      mockProfileRepo.findById.mockResolvedValue(submittedProfile);
+      mockProfileRepo.findById
+        .mockResolvedValueOnce(profileComplete) // under the lock
+        .mockResolvedValueOnce(submittedProfile); // reload
       mockDocumentRepo.findByProfileId.mockResolvedValue([idDoc, selfie]);
       mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue({ email: 'test@example.com' });
@@ -642,7 +690,13 @@ describe('HandymanService', () => {
         profileId,
         [VerificationStatus.PROFILE_COMPLETE, VerificationStatus.REJECTED],
         VerificationStatus.DOCUMENTS_SUBMITTED,
+        undefined,
+        undefined,
+        undefined,
+        mockTx,
       );
+      expect(mockPrisma.withProfileLock).toHaveBeenCalledWith(profileId, expect.any(Function));
+      expect(mockDocumentRepo.findByProfileId).toHaveBeenCalledWith(profileId, mockTx);
       expect(mockEventEmitter.emit).toHaveBeenCalledWith(
         EVENTS.HANDYMAN_DOCUMENTS_SUBMITTED,
         expect.objectContaining({ userId }),
@@ -650,10 +704,10 @@ describe('HandymanService', () => {
     });
 
     it('should throw on invalid status transition', async () => {
-      mockProfileRepo.findByUserId.mockResolvedValue({
-        ...mockProfile,
-        verificationStatus: VerificationStatus.VERIFIED,
-      });
+      const verified = { ...mockProfile, verificationStatus: VerificationStatus.VERIFIED };
+      mockProfileRepo.findByUserId.mockResolvedValue(verified);
+      mockProfileRepo.findById.mockResolvedValue(verified);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue({ email: 'test@example.com' });
 
       await expect(service.submitDocuments(userId)).rejects.toThrow(
         InvalidVerificationTransitionException,
@@ -674,12 +728,41 @@ describe('HandymanService', () => {
       expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
     });
 
+    it('refuses when the status changed between the unlocked read and the lock', async () => {
+      mockProfileRepo.findByUserId.mockResolvedValue(profileComplete);
+      mockProfileRepo.findById.mockResolvedValue({
+        ...mockProfile,
+        verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED,
+      });
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue({ email: 'test@example.com' });
+
+      await expect(service.submitDocuments(userId)).rejects.toThrow(
+        InvalidVerificationTransitionException,
+      );
+      expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+      expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('validates the documents as they are under the lock (a racing delete cannot slip through)', async () => {
+      mockProfileRepo.findByUserId.mockResolvedValue(profileComplete);
+      // Under the lock the ID has already been deleted by the concurrent request.
+      mockDocumentRepo.findByProfileId.mockResolvedValue([selfie]);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue({ email: 'test@example.com' });
+
+      await expect(service.submitDocuments(userId)).rejects.toThrow(BadRequestException);
+      expect(mockDocumentRepo.findByProfileId).toHaveBeenCalledWith(profileId, mockTx);
+      expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+    });
+
     it('lets a REJECTED handyman resubmit once the rejected document is replaced', async () => {
       mockProfileRepo.findByUserId.mockResolvedValue({
         ...mockProfile,
         verificationStatus: VerificationStatus.REJECTED,
       });
-      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+      mockProfileRepo.findById.mockResolvedValue({
+        ...mockProfile,
+        verificationStatus: VerificationStatus.REJECTED,
+      });
       mockDocumentRepo.findByProfileId.mockResolvedValue([
         idDoc,
         { ...selfie, id: 'old', status: 'REJECTED' },
