@@ -41,6 +41,24 @@ describe('JwtStrategy', () => {
     });
   });
 
+  it('rejects an access token issued before tokensValidAfter (old token after Google link / reset)', async () => {
+    const bump = new Date('2026-12-10T12:00:10Z');
+    usersService.findById.mockResolvedValue({ ...baseUser, tokensValidAfter: bump });
+
+    await expect(
+      strategy.validate({ ...payload, iat: Math.floor(bump.getTime() / 1000) - 5 }),
+    ).rejects.toThrow('Token is no longer valid');
+  });
+
+  it('accepts a token issued at or after tokensValidAfter', async () => {
+    const bump = new Date('2026-12-10T12:00:10.500Z');
+    usersService.findById.mockResolvedValue({ ...baseUser, tokensValidAfter: bump });
+
+    await expect(
+      strategy.validate({ ...payload, iat: Math.floor(bump.getTime() / 1000) }),
+    ).resolves.toEqual(expect.objectContaining({ id: 'user-1' }));
+  });
+
   it('throws "User not found" when the user does not exist', async () => {
     usersService.findById.mockResolvedValue(null);
 

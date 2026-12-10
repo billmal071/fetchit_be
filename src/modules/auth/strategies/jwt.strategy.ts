@@ -29,6 +29,16 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException('User not found');
     }
 
+    // Tokens minted before a password reset / pre-hijack Google link are dead.
+    // JWT iat is in whole seconds, so compare at second granularity (a token
+    // issued in the same second as the bump is not rejected).
+    if (
+      user.tokensValidAfter &&
+      (payload.iat ?? 0) < Math.floor(user.tokensValidAfter.getTime() / 1000)
+    ) {
+      throw new UnauthorizedException('Token is no longer valid');
+    }
+
     // An unverified user is technically not ACTIVE yet. Surface the actionable
     // "verify your email" 403 instead of a generic "account is not active" 401,
     // otherwise this preempts the EmailNotVerifiedException guard on routes like

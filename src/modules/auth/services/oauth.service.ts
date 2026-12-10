@@ -2,13 +2,14 @@ import { randomUUID } from 'crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { AuthProvider, User, UserStatus } from '@prisma/client';
+import { AuthProvider, User, UserRole, UserStatus } from '@prisma/client';
 import { UsersService } from '@/modules/users/users.service';
 import { PrismaService } from '@/database/prisma.service';
 import { IAppConfig, IJwtConfig } from '@/config';
 import { IJwtPayload, ITokens } from '@/common/interfaces';
 import { BadRequestException } from '@/common/exceptions';
 import { hashToken } from '@/common/utils';
+import { EmailService } from '@/jobs/services';
 import { REFRESH_SESSION_REPOSITORY, IRefreshSessionRepository } from '@/database/repositories';
 
 export interface IGoogleUser {
@@ -36,6 +37,7 @@ export class OAuthService {
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly emailService: EmailService,
     @Inject(REFRESH_SESSION_REPOSITORY)
     private readonly refreshSessionRepo: IRefreshSessionRepository,
   ) {
@@ -70,7 +72,7 @@ export class OAuthService {
         }
 
         // Link the Google account to existing user
-        user = await this.linkGoogleAccount(existingUser, googleUser.googleId, googleUser.picture);
+        user = await this.linkGoogleAccount(existingUser, googleUser);
         this.logger.log(`Google account linked to existing user: ${googleUser.email}`);
       } else {
         // Create new OAuth user
@@ -131,29 +133,36 @@ export class OAuthService {
     return { tokens, redirectUrl, isNewUser };
   }
 
-  private async linkGoogleAccount(
-    existingUser: User,
-    googleId: string,
-    avatar?: string,
-  ): Promise<User> {
-    return this.prisma.$transaction(async (tx) => {
+  private async linkGoogleAccount(existingUser: User, googleUser: IGoogleUser): Promise<User> {
+    const { user, wasUnverified } = await this.prisma.$transaction(async (tx) => {
       // An unverified LOCAL account may have been pre-registered by someone who
-      // does not own the email (pre-hijack). Its password and sessions must not
-      // survive the link. The unverified -> verified flip is atomic, so only the
-      // request that performs it runs the cleanup (a concurrent callback must
-      // not revoke the session the winner just created).
+      // does not own the email (pre-hijack). Everything the registrant chose
+      // must not survive the link. The unverified -> verified flip is atomic, so
+      // only the request that performs it runs the cleanup (a concurrent
+      // callback must not revoke the session the winner just created).
       const flipped = await tx.user.updateMany({
         where: { id: existingUser.id, emailVerified: false },
-        data: { emailVerified: true, password: null },
+        data: {
+          emailVerified: true, // Google verifies email
+          password: null,
+          // Attacker-chosen profile data. Profiles (handyman/shopper) require
+          // a verified account to be created, so none can exist yet.
+          phone: null,
+          onboardedAt: null,
+          role: UserRole.CUSTOMER,
+          username: this.generateUsername(googleUser.email, googleUser.firstName),
+          // Kills access tokens minted by /auth/register before the link.
+          tokensValidAfter: new Date(),
+        },
       });
       const wasUnverified = flipped.count > 0;
 
       await tx.user.update({
         where: { id: existingUser.id },
         data: {
-          googleId,
-          avatar: avatar || undefined,
-          emailVerified: true, // Google verifies email
+          googleId: googleUser.googleId,
+          avatar: googleUser.picture || undefined,
+          emailVerified: true,
         },
       });
 
@@ -171,8 +180,20 @@ export class OAuthService {
         });
       }
 
-      return tx.user.findUniqueOrThrow({ where: { id: existingUser.id } });
+      return {
+        user: await tx.user.findUniqueOrThrow({ where: { id: existingUser.id } }),
+        wasUnverified,
+      };
     });
+
+    if (wasUnverified) {
+      // Fire and forget: a mail failure must not fail the login.
+      this.emailService.sendGoogleLinkedEmail(user.email, user.username).catch((error) => {
+        this.logger.error(`Failed to send Google-linked notice: ${error.message}`);
+      });
+    }
+
+    return user;
   }
 
   private generateUsername(email: string, firstName: string): string {

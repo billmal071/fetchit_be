@@ -1,9 +1,14 @@
+import { BadRequestException } from '@/common/exceptions';
+import { ERROR_MESSAGES } from '@/common/constants';
 import { PrismaService } from '../prisma.service';
 import { EmailVerificationRepository } from './email-verification.repository';
 
-const makeRepo = (consumedCount: number) => {
+const makeRepo = (consumedCount: number, row: unknown = null) => {
   const tx = {
-    emailVerification: { updateMany: jest.fn(async () => ({ count: consumedCount })) },
+    emailVerification: {
+      updateMany: jest.fn(async () => ({ count: consumedCount })),
+      findUnique: jest.fn(async () => row),
+    },
     user: { update: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
   };
   const prisma = { $transaction: jest.fn(async (cb: (t: typeof tx) => unknown) => cb(tx)) };
@@ -16,6 +21,11 @@ describe('EmailVerificationRepository.verifyAndActivateUser', () => {
 
     await repo.verifyAndActivateUser('t1', 'u1');
 
+    expect(tx.emailVerification.updateMany).toHaveBeenCalledWith({
+      where: { id: 't1', usedAt: null, expiresAt: { gt: expect.any(Date) } },
+      data: { usedAt: expect.any(Date) },
+    });
+
     expect(tx.user.update).toHaveBeenCalledWith({
       where: { id: 'u1' },
       data: { emailVerified: true },
@@ -26,12 +36,25 @@ describe('EmailVerificationRepository.verifyAndActivateUser', () => {
     });
   });
 
-  it('fails when the token was already consumed concurrently', async () => {
-    const { tx, repo } = makeRepo(0);
+  it('fails with TOKEN_ALREADY_USED when consumed concurrently', async () => {
+    const { tx, repo } = makeRepo(0, {
+      usedAt: new Date(),
+      expiresAt: new Date(Date.now() + 1000),
+    });
 
-    await expect(repo.verifyAndActivateUser('t1', 'u1')).rejects.toThrow();
+    await expect(repo.verifyAndActivateUser('t1', 'u1')).rejects.toThrow(
+      new BadRequestException(ERROR_MESSAGES.TOKEN_ALREADY_USED),
+    );
 
     expect(tx.user.update).not.toHaveBeenCalled();
     expect(tx.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('fails with TOKEN_EXPIRED when the token expired before consumption', async () => {
+    const { repo } = makeRepo(0, { usedAt: null, expiresAt: new Date(Date.now() - 1000) });
+
+    await expect(repo.verifyAndActivateUser('t1', 'u1')).rejects.toThrow(
+      new BadRequestException(ERROR_MESSAGES.TOKEN_EXPIRED),
+    );
   });
 });

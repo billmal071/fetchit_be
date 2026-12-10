@@ -99,12 +99,17 @@ export class PasswordResetRepository implements IPasswordResetRepository {
         data: { usedAt: new Date() },
       });
       if (consumed.count === 0) {
-        throw new BadRequestException(ERROR_MESSAGES.TOKEN_ALREADY_USED);
+        const row = await tx.passwordReset.findUnique({ where: { id: tokenId } });
+        if (!row) throw new BadRequestException(ERROR_MESSAGES.TOKEN_INVALID);
+        throw new BadRequestException(
+          row.usedAt ? ERROR_MESSAGES.TOKEN_ALREADY_USED : ERROR_MESSAGES.TOKEN_EXPIRED,
+        );
       }
 
+      // tokensValidAfter also kills already-issued access tokens.
       await tx.user.update({
         where: { id: userId },
-        data: { password: hashedPassword },
+        data: { password: hashedPassword, tokensValidAfter: new Date() },
       });
 
       // A password reset must kill every existing session.

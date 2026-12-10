@@ -95,7 +95,11 @@ export class EmailVerificationRepository implements IEmailVerificationRepository
         data: { usedAt: new Date() },
       });
       if (consumed.count === 0) {
-        throw new BadRequestException(ERROR_MESSAGES.TOKEN_ALREADY_USED);
+        const row = await tx.emailVerification.findUnique({ where: { id: tokenId } });
+        if (!row) throw new BadRequestException(ERROR_MESSAGES.TOKEN_INVALID);
+        throw new BadRequestException(
+          row.usedAt ? ERROR_MESSAGES.TOKEN_ALREADY_USED : ERROR_MESSAGES.TOKEN_EXPIRED,
+        );
       }
 
       await tx.user.update({
