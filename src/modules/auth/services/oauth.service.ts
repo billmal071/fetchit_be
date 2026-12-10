@@ -61,12 +61,16 @@ export class OAuthService {
           throw new BadRequestException('Account already linked to a different Google account');
         }
 
+        // Never link (or reactivate) a suspended/deactivated account.
+        if (
+          existingUser.status === UserStatus.SUSPENDED ||
+          existingUser.status === UserStatus.INACTIVE
+        ) {
+          throw new BadRequestException('This account is not active');
+        }
+
         // Link the Google account to existing user
-        user = await this.linkGoogleAccount(
-          existingUser.id,
-          googleUser.googleId,
-          googleUser.picture,
-        );
+        user = await this.linkGoogleAccount(existingUser, googleUser.googleId, googleUser.picture);
         this.logger.log(`Google account linked to existing user: ${googleUser.email}`);
       } else {
         // Create new OAuth user
@@ -128,28 +132,41 @@ export class OAuthService {
   }
 
   private async linkGoogleAccount(
-    userId: string,
+    existingUser: User,
     googleId: string,
     avatar?: string,
   ): Promise<User> {
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        googleId,
-        avatar: avatar || undefined,
-        emailVerified: true, // Google verifies email
-        // Bug #13: without this, a user who registered by email, never
-        // verified, then signs in with Google ends up emailVerified=true
-        // but still PENDING (the schema default — regular registration
-        // never sets status, only EmailVerificationRepository's own
-        // verify flow does). That used to just mean confusing 401s later;
-        // now that login/refresh/OAuth all reject non-ACTIVE accounts,
-        // it would be a permanent "your account is suspended" lockout
-        // with no way out (resend-verification short-circuits on
-        // emailVerified already being true, so the normal unlock path
-        // never fires either).
-        status: UserStatus.ACTIVE,
-      },
+    // An unverified LOCAL account may have been pre-registered by someone who
+    // does not own the email (pre-hijack). Its password and sessions must not
+    // survive the link, or the attacker keeps access to the victim's account.
+    const wasUnverified = !existingUser.emailVerified;
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: existingUser.id },
+        data: {
+          googleId,
+          avatar: avatar || undefined,
+          emailVerified: true, // Google verifies email
+          ...(wasUnverified ? { password: null } : {}),
+        },
+      });
+
+      // Only promote PENDING -> ACTIVE (Bug #13: a never-verified account
+      // would otherwise be locked out). Never overwrite SUSPENDED/INACTIVE.
+      await tx.user.updateMany({
+        where: { id: existingUser.id, status: UserStatus.PENDING },
+        data: { status: UserStatus.ACTIVE },
+      });
+
+      if (wasUnverified) {
+        await tx.refreshSession.updateMany({
+          where: { userId: existingUser.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+
+      return tx.user.findUniqueOrThrow({ where: { id: existingUser.id } });
     });
   }
 

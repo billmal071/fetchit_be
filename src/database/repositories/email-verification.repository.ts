@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { EmailVerification, Prisma, UserStatus } from '@prisma/client';
+import { BadRequestException } from '@/common/exceptions';
+import { ERROR_MESSAGES } from '@/common/constants';
 import { PrismaService } from '../prisma.service';
 import { IEmailVerificationRepository, EmailVerificationWithUser } from './interfaces';
 
@@ -86,16 +88,27 @@ export class EmailVerificationRepository implements IEmailVerificationRepository
   }
 
   async verifyAndActivateUser(tokenId: string, userId: string): Promise<void> {
-    await this.prisma.$transaction([
-      this.prisma.user.update({
-        where: { id: userId },
-        data: { emailVerified: true, status: UserStatus.ACTIVE },
-      }),
-      this.prisma.emailVerification.update({
-        where: { id: tokenId },
+    await this.prisma.$transaction(async (tx) => {
+      // Atomic single-use consume: only one concurrent request can win.
+      const consumed = await tx.emailVerification.updateMany({
+        where: { id: tokenId, usedAt: null, expiresAt: { gt: new Date() } },
         data: { usedAt: new Date() },
-      }),
-    ]);
+      });
+      if (consumed.count === 0) {
+        throw new BadRequestException(ERROR_MESSAGES.TOKEN_ALREADY_USED);
+      }
+
+      await tx.user.update({
+        where: { id: userId },
+        data: { emailVerified: true },
+      });
+
+      // Only promote PENDING -> ACTIVE; never reactivate SUSPENDED/INACTIVE.
+      await tx.user.updateMany({
+        where: { id: userId, status: UserStatus.PENDING },
+        data: { status: UserStatus.ACTIVE },
+      });
+    });
   }
 
   async deleteByUserId(userId: string): Promise<void> {

@@ -39,7 +39,11 @@ describe('OAuthService', () => {
       createOAuthUser: jest.fn(),
       updateLastLogin: jest.fn(),
     };
-    prisma = { user: { update: jest.fn() } };
+    prisma = {
+      user: { update: jest.fn(), updateMany: jest.fn(), findUniqueOrThrow: jest.fn() },
+      refreshSession: { updateMany: jest.fn() },
+    };
+    (prisma as unknown as Record<string, jest.Mock>).$transaction = jest.fn((cb) => cb(prisma));
     jwtService = {
       signAsync: jest.fn(),
       decode: jest.fn().mockReturnValue({ exp: Math.floor(Date.now() / 1000) + 604800 }),
@@ -98,39 +102,30 @@ describe('OAuthService', () => {
       );
     });
 
-    it('should link Google account to existing local user', async () => {
+    it('should link Google account to existing verified local user, keeping password', async () => {
+      const verified = { ...mockUser, emailVerified: true };
       usersService.findByGoogleId.mockResolvedValue(null);
-      usersService.findByEmail.mockResolvedValue(mockUser);
-      prisma.user.update.mockResolvedValue({ ...mockUser, googleId: 'g123' });
+      usersService.findByEmail.mockResolvedValue(verified);
+      prisma.user.findUniqueOrThrow.mockResolvedValue({ ...verified, googleId: 'g123' });
 
       const result = await service.handleGoogleLogin(mockGoogleUser);
 
-      expect(prisma.user.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'u1' },
-          data: expect.objectContaining({
-            googleId: 'g123',
-            emailVerified: true,
-            status: 'ACTIVE',
-          }),
-        }),
-      );
+      const data = prisma.user.update.mock.calls[0][0].data;
+      expect(data).toEqual(expect.objectContaining({ googleId: 'g123', emailVerified: true }));
+      expect(data).not.toHaveProperty('password');
+      expect(prisma.refreshSession.updateMany).not.toHaveBeenCalled();
       expect(result.isNewUser).toBe(false);
     });
 
-    // Bug #13 regression: a user who registered by email and never
-    // verified is PENDING + unverified (regular registration never sets
-    // status — only EmailVerificationRepository's verify flow does).
-    // Signing in with Google for the first time hits this exact link
-    // path, and linkGoogleAccount must activate the account itself —
-    // nothing else ever will, since resend-verification short-circuits
-    // once emailVerified is true.
-    it('activates a never-verified local account on first Google link', async () => {
-      const unverifiedLocalUser = { ...mockUser, status: 'PENDING', emailVerified: false };
+    // Bug #13 regression + pre-hijack: a never-verified PENDING account is
+    // activated, but only via a conditional PENDING -> ACTIVE update, and its
+    // (possibly attacker-set) password and sessions are wiped.
+    it('activates a never-verified local account and drops its password and sessions', async () => {
+      const unverified = { ...mockUser, status: 'PENDING', emailVerified: false };
       usersService.findByGoogleId.mockResolvedValue(null);
-      usersService.findByEmail.mockResolvedValue(unverifiedLocalUser);
-      prisma.user.update.mockResolvedValue({
-        ...unverifiedLocalUser,
+      usersService.findByEmail.mockResolvedValue(unverified);
+      prisma.user.findUniqueOrThrow.mockResolvedValue({
+        ...unverified,
         googleId: 'g123',
         emailVerified: true,
         status: 'ACTIVE',
@@ -140,11 +135,33 @@ describe('OAuthService', () => {
 
       expect(prisma.user.update).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ emailVerified: true, status: 'ACTIVE' }),
+          data: expect.objectContaining({ emailVerified: true, password: null }),
         }),
+      );
+      expect(prisma.user.updateMany).toHaveBeenCalledWith({
+        where: { id: 'u1', status: 'PENDING' },
+        data: { status: 'ACTIVE' },
+      });
+      expect(prisma.refreshSession.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { userId: 'u1', revokedAt: null } }),
       );
       expect(result.tokens.accessToken).toBe('access-token');
     });
+
+    it.each(['SUSPENDED', 'INACTIVE'])(
+      'refuses to link or reactivate a %s account by email',
+      async (status) => {
+        usersService.findByGoogleId.mockResolvedValue(null);
+        usersService.findByEmail.mockResolvedValue({ ...mockUser, status });
+
+        await expect(service.handleGoogleLogin(mockGoogleUser)).rejects.toThrow(
+          'This account is not active',
+        );
+        expect(prisma.user.update).not.toHaveBeenCalled();
+        expect(prisma.user.updateMany).not.toHaveBeenCalled();
+        expect(refreshSessionRepo.create).not.toHaveBeenCalled();
+      },
+    );
 
     it('should throw when existing user already has Google provider', async () => {
       usersService.findByGoogleId.mockResolvedValue(null);
