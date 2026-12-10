@@ -45,6 +45,10 @@ const url = process.env.SHOPPING_TEST_DATABASE_URL;
 const suite = url ? describe : describe.skip;
 
 suite('shopping repositories (real Postgres)', () => {
+  // The race tests loop 8-15 times over real round-trips; the 5s default is
+  // too tight on a shared CI runner.
+  jest.setTimeout(60_000);
+
   const db = new PrismaClient({ datasourceUrl: url });
   const prisma = db as unknown as PrismaService;
   const requests = new ShoppingRequestRepository(prisma);
