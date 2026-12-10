@@ -164,6 +164,7 @@ describe('AdminVerificationService', () => {
         VerificationStatus.VERIFIED,
         adminUserId,
         null,
+        mockProfile.updatedAt,
       );
       expect(mockEventEmitter.emit).toHaveBeenCalledWith(
         EVENTS.HANDYMAN_VERIFIED,
@@ -278,6 +279,7 @@ describe('AdminVerificationService', () => {
         VerificationStatus.REJECTED,
         adminUserId,
         dto.reason,
+        mockProfile.updatedAt,
       );
       expect(mockEventEmitter.emit).toHaveBeenCalledWith(
         EVENTS.HANDYMAN_REJECTED,

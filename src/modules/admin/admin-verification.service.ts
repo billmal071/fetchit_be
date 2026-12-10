@@ -125,7 +125,13 @@ export class AdminVerificationService {
     }
 
     const user = await this.loadUser(profile.userId);
-    await this.transition(profileId, VerificationStatus.VERIFIED, adminUserId, null);
+    await this.transition(
+      profileId,
+      VerificationStatus.VERIFIED,
+      adminUserId,
+      null,
+      profile.updatedAt,
+    );
 
     this.notify(
       EVENTS.HANDYMAN_VERIFIED,
@@ -144,7 +150,13 @@ export class AdminVerificationService {
     const profile = await this.findPendingProfile(profileId, VerificationStatus.REJECTED);
 
     const user = await this.loadUser(profile.userId);
-    await this.transition(profileId, VerificationStatus.REJECTED, adminUserId, dto.reason);
+    await this.transition(
+      profileId,
+      VerificationStatus.REJECTED,
+      adminUserId,
+      dto.reason,
+      profile.updatedAt,
+    );
 
     this.notify(
       EVENTS.HANDYMAN_REJECTED,
@@ -196,6 +208,7 @@ export class AdminVerificationService {
     to: VerificationStatus,
     adminUserId: string,
     rejectionReason: string | null,
+    expectedUpdatedAt: Date,
   ): Promise<void> {
     const moved = await this.profileRepo.transitionVerificationStatus(
       profileId,
@@ -203,6 +216,7 @@ export class AdminVerificationService {
       to,
       adminUserId,
       rejectionReason,
+      expectedUpdatedAt,
     );
     if (!moved) {
       const latest = await this.profileRepo.findById(profileId);

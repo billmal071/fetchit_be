@@ -139,11 +139,18 @@ export class HandymanProfileRepository implements IHandymanProfileRepository {
     to: VerificationStatus,
     reviewedById?: string,
     rejectionReason?: string | null,
+    expectedUpdatedAt?: Date,
   ): Promise<boolean> {
     // The expected current status is part of the WHERE, so concurrent
     // transitions cannot both succeed: exactly one UPDATE matches a row.
     const { count } = await this.prisma.handymanProfile.updateMany({
-      where: { id, verificationStatus: { in: from } },
+      where: {
+        id,
+        verificationStatus: { in: from },
+        // Optionally bound to the exact submission the caller read: a resubmit
+        // after a reject bumps updatedAt, so a stale decision no longer matches.
+        ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}),
+      },
       data: {
         verificationStatus: to,
         reviewedById,

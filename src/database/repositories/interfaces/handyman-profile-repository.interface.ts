@@ -51,6 +51,7 @@ export interface IHandymanProfileRepository extends IBaseRepository<
     to: VerificationStatus,
     reviewedById?: string,
     rejectionReason?: string | null,
+    expectedUpdatedAt?: Date,
   ): Promise<boolean>;
 }
 
