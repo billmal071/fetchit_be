@@ -137,13 +137,12 @@
       "^.+\\.(t|j)sx?$": "ts-jest"
     },
     "collectCoverageFrom": [
-      "**/*.ts",
+      "**/*.{ts,tsx}",
       "!**/*.spec.ts",
-      "!**/*.dto.ts",
+      "!**/!(pagination|approve-shopper|feature-flag|reject-shopper|shopping-config|apply-service-request|complete-profile|notification-query|subscribe-push|create-service-request|shopper-profile|create-shopping-request|create-waitlist).dto.ts",
       "!**/*.module.ts",
       "!**/index.ts",
-      "!main.ts",
-      "!cli/**"
+      "!main.ts"
     ],
     "coverageProvider": "v8",
     "coverageDirectory": "../coverage",
