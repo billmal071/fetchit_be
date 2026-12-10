@@ -2684,7 +2684,7 @@ suite('shopping repositories (real Postgres)', () => {
         )[0].w;
       /** Move the bidding deadline to `minutesAgo` minutes in the past. */
       const closeBiddingAgo = (id: string, minutesAgo: number) =>
-        db.$executeRaw`UPDATE shopping_requests SET offer_deadline = now() - make_interval(mins => ${minutesAgo}::int) WHERE id = ${id}`;
+        db.$executeRaw`UPDATE shopping_requests SET offer_deadline = (now() AT TIME ZONE 'UTC') - make_interval(mins => ${minutesAgo}::int) WHERE id = ${id}`;
 
       it('shortening the window does not expire a request created under the old one; a later request gets the new one', async () => {
         const service = new AdminShoppingConfigService(configRepo, audit as never);
