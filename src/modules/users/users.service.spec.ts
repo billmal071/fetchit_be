@@ -136,7 +136,7 @@ describe('UsersService', () => {
       expect(userRepository.findAll).toHaveBeenCalledWith({
         skip: 0,
         take: 10,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       });
     });
 
@@ -149,11 +149,11 @@ describe('UsersService', () => {
 
       expect(userRepository.findAll).toHaveBeenNthCalledWith(
         1,
-        expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
+        expect.objectContaining({ orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }),
       );
       expect(userRepository.findAll).toHaveBeenNthCalledWith(
         2,
-        expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
+        expect.objectContaining({ orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }),
       );
     });
 
@@ -166,7 +166,7 @@ describe('UsersService', () => {
       );
 
       expect(userRepository.findAll).toHaveBeenCalledWith(
-        expect.objectContaining({ orderBy: { email: 'asc' } }),
+        expect.objectContaining({ orderBy: [{ email: 'asc' }, { id: 'asc' }] }),
       );
     });
 

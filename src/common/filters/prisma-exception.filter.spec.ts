@@ -47,7 +47,7 @@ describe('PrismaExceptionFilter', () => {
     expect(mockResponse.status).toHaveBeenCalledWith(409);
     expect(mockResponse.json).toHaveBeenCalledWith(
       expect.objectContaining({
-        message: expect.stringContaining('email, username'),
+        message: 'A record with this identifier already exists.',
         error: 'Conflict',
       }),
     );
@@ -57,15 +57,18 @@ describe('PrismaExceptionFilter', () => {
     callFilter('P2002', { target: 'email' });
     expect(mockResponse.status).toHaveBeenCalledWith(409);
     expect(mockResponse.json).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining('email') }),
+      expect.objectContaining({ message: 'A record with this identifier already exists.' }),
     );
   });
 
-  it('should return 404 for P2025 with cause in meta', () => {
+  it('should not send meta (column names, cause text) to the client', () => {
     callFilter('P2025', { cause: 'Record to update not found.' });
+    expect(JSON.stringify(mockResponse.json.mock.calls[0][0])).not.toContain('Record to update');
+    callFilter('P2002', { target: ['users_email_key'] });
+    expect(JSON.stringify(mockResponse.json.mock.calls[1][0])).not.toContain('users_email_key');
     expect(mockResponse.status).toHaveBeenCalledWith(404);
     expect(mockResponse.json).toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'Record to update not found.' }),
+      expect.objectContaining({ message: 'Resource not found.' }),
     );
   });
 

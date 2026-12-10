@@ -95,11 +95,14 @@ export class WaitlistService {
       this.waitlistRepository.findAll({
         skip: paginationDto.skip,
         take: limit,
-        orderBy: {
-          [resolveSortField(sortBy, SORTABLE_FIELDS, 'createdAt')]: sortOrder.toLowerCase() as
-            | 'asc'
-            | 'desc',
-        },
+        orderBy: [
+          {
+            [resolveSortField(sortBy, SORTABLE_FIELDS, 'createdAt')]: sortOrder.toLowerCase() as
+              | 'asc'
+              | 'desc',
+          },
+          { id: 'asc' },
+        ],
       }),
       this.waitlistRepository.count(),
     ]);

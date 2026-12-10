@@ -102,11 +102,14 @@ export class UsersService {
       this.userRepository.findAll({
         skip,
         take: limit,
-        orderBy: {
-          [resolveSortField(sortBy, SORTABLE_FIELDS, 'createdAt')]: sortOrder.toLowerCase() as
-            | 'asc'
-            | 'desc',
-        },
+        orderBy: [
+          {
+            [resolveSortField(sortBy, SORTABLE_FIELDS, 'createdAt')]: sortOrder.toLowerCase() as
+              | 'asc'
+              | 'desc',
+          },
+          { id: 'asc' },
+        ],
       }),
       this.userRepository.count(),
     ]);

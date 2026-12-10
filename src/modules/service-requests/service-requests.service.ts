@@ -85,12 +85,15 @@ export class ServiceRequestsService {
         where,
         skip: query.skip,
         take: query.limit,
-        orderBy: query.sortBy
-          ? {
-              [resolveSortField(query.sortBy, SORTABLE_FIELDS, 'createdAt')]:
-                query.sortOrder?.toLowerCase() as 'asc' | 'desc',
-            }
-          : { createdAt: 'desc' },
+        orderBy: [
+          query.sortBy
+            ? {
+                [resolveSortField(query.sortBy, SORTABLE_FIELDS, 'createdAt')]:
+                  query.sortOrder?.toLowerCase() as 'asc' | 'desc',
+              }
+            : { createdAt: 'desc' },
+          { id: 'asc' },
+        ],
         include: {
           category: true,
           assignedHandyman: {

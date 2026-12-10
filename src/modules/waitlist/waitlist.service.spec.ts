@@ -281,7 +281,7 @@ describe('WaitlistService', () => {
       expect(waitlistRepository.findAll).toHaveBeenCalledWith({
         skip: 5,
         take: 5,
-        orderBy: { email: 'asc' },
+        orderBy: [{ email: 'asc' }, { id: 'asc' }],
       });
     });
 
@@ -292,7 +292,7 @@ describe('WaitlistService', () => {
       await service.findAll(Object.assign(new PaginationDto(), { sortBy: 'foo' }));
 
       expect(waitlistRepository.findAll).toHaveBeenCalledWith(
-        expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
+        expect.objectContaining({ orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }),
       );
     });
   });

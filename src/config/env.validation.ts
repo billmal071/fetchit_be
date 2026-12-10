@@ -42,10 +42,16 @@ const baseEnvSchema = z.object({
   // 127.0.0.1 (scripts/nginx*.conf), so 'loopback' is right for every
   // deployed env and without it the rate limiter sees only nginx's address and
   // puts every client in one bucket. Never 'true': that trusts any hop.
-  // Use 'false' when the app is exposed directly.
+  // Use 'false' when the app is exposed directly. A hop count must equal the
+  // real number of proxies (1 behind nginx): a larger number trusts
+  // client-supplied X-Forwarded-For entries, letting a client pick its own
+  // rate-limit bucket. Empty is treated as unset.
   TRUST_PROXY: z
-    .string()
-    .default('loopback')
+    .preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+      z.string().default('loopback'),
+    )
+    .pipe(z.string())
     .refine(isValidTrustProxy, {
       message:
         "TRUST_PROXY must be 'false', a hop count, or a comma-separated list of " +

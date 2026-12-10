@@ -153,15 +153,15 @@ describe('ServiceRequestsService', () => {
     };
 
     it('falls back to createdAt for an unknown sortBy instead of a Prisma 500', async () => {
-      expect(await run('foo')).toEqual({ createdAt: 'desc' });
+      expect(await run('foo')).toEqual([{ createdAt: 'desc' }, { id: 'asc' }]);
     });
 
     it('honours an allowed sortBy', async () => {
-      expect(await run('title')).toEqual({ title: 'desc' });
+      expect(await run('title')).toEqual([{ title: 'desc' }, { id: 'asc' }]);
     });
 
     it('defaults to createdAt desc without sortBy', async () => {
-      expect(await run(undefined)).toEqual({ createdAt: 'desc' });
+      expect(await run(undefined)).toEqual([{ createdAt: 'desc' }, { id: 'asc' }]);
     });
   });
 

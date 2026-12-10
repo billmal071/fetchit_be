@@ -99,6 +99,7 @@ describe('GlobalExceptionFilter', () => {
     callFilter(new Error(secret));
 
     expect(JSON.stringify(mockResponse.json.mock.calls[0][0])).not.toContain('prisma');
+    expect(errorSpy).toHaveBeenCalledTimes(1);
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(secret), expect.any(String));
   });
 
