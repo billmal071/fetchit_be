@@ -41,5 +41,5 @@ export function applyTrustProxy(
   app: { set(setting: string, value: unknown): unknown },
   value: string | undefined = process.env.TRUST_PROXY,
 ): void {
-  app.set('trust proxy', parseTrustProxy(value || 'loopback'));
+  app.set('trust proxy', parseTrustProxy(value?.trim() || 'loopback'));
 }
