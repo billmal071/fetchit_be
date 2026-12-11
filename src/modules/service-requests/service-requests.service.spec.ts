@@ -14,6 +14,7 @@ import {
   ApplicationNotPendingException,
   ServiceRequestStatusChangedException,
 } from '@common/exceptions/domain.exception';
+import { ServiceRequestQueryDto } from './dto';
 import { ForbiddenException } from '@common/exceptions/base.exception';
 
 describe('ServiceRequestsService', () => {
@@ -140,6 +141,27 @@ describe('ServiceRequestsService', () => {
           customerId: userId,
         }),
       );
+    });
+  });
+
+  describe('findAll sorting', () => {
+    const run = async (sortBy?: string): Promise<unknown> => {
+      mockPrisma.serviceRequest.findMany.mockResolvedValue([]);
+      mockPrisma.serviceRequest.count.mockResolvedValue(0);
+      await service.findAll('user-1', Object.assign(new ServiceRequestQueryDto(), { sortBy }));
+      return mockPrisma.serviceRequest.findMany.mock.calls[0][0].orderBy;
+    };
+
+    it('falls back to createdAt for an unknown sortBy instead of a Prisma 500', async () => {
+      expect(await run('foo')).toEqual([{ createdAt: 'desc' }, { id: 'asc' }]);
+    });
+
+    it('honours an allowed sortBy', async () => {
+      expect(await run('title')).toEqual([{ title: 'desc' }, { id: 'asc' }]);
+    });
+
+    it('defaults to createdAt desc without sortBy', async () => {
+      expect(await run(undefined)).toEqual([{ createdAt: 'desc' }, { id: 'asc' }]);
     });
   });
 

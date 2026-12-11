@@ -90,8 +90,17 @@ describe('GlobalExceptionFilter', () => {
     callFilter(new Error('something broke'));
     expect(mockResponse.status).toHaveBeenCalledWith(500);
     expect(mockResponse.json).toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'something broke', statusCode: 500 }),
+      expect.objectContaining({ message: 'Internal server error', statusCode: 500 }),
     );
+  });
+
+  it('should not leak non-HttpException error detail to the client, only to the log', () => {
+    const secret = 'Invalid `prisma.user.findMany()` invocation: Unknown argument `foo`';
+    callFilter(new Error(secret));
+
+    expect(JSON.stringify(mockResponse.json.mock.calls[0][0])).not.toContain('prisma');
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(secret), expect.any(String));
   });
 
   it('should handle unknown non-Error exception with 500', () => {

@@ -22,7 +22,7 @@ export interface IBaseRepository<T, CreateDto, UpdateDto> {
   findAll(options?: {
     skip?: number;
     take?: number;
-    orderBy?: Record<string, 'asc' | 'desc'>;
+    orderBy?: Record<string, 'asc' | 'desc'> | Record<string, 'asc' | 'desc'>[];
   }): Promise<T[]>;
 
   /**

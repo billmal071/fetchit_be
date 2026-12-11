@@ -26,7 +26,7 @@ export class WaitlistRepository implements IWaitlistRepository {
   async findAll(options?: {
     skip?: number;
     take?: number;
-    orderBy?: Record<string, 'asc' | 'desc'>;
+    orderBy?: Record<string, 'asc' | 'desc'> | Record<string, 'asc' | 'desc'>[];
   }): Promise<Waitlist[]> {
     return this.prisma.waitlist.findMany({
       skip: options?.skip,
