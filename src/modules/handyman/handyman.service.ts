@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   ApplicationStatus,
@@ -58,6 +58,9 @@ import {
   HandymanServiceRequestQueryDto,
 } from './dto';
 
+// Below the 30s HTTP TimeoutInterceptor deadline.
+const STORAGE_CLEANUP_TIMEOUT_MS = 5_000;
+
 const EDITABLE_DOCUMENT_STATUSES: VerificationStatus[] = [
   VerificationStatus.UNVERIFIED,
   VerificationStatus.PROFILE_COMPLETE,
@@ -66,6 +69,8 @@ const EDITABLE_DOCUMENT_STATUSES: VerificationStatus[] = [
 
 @Injectable()
 export class HandymanService {
+  private readonly logger = new Logger(HandymanService.name);
+
   constructor(
     @Inject(HANDYMAN_PROFILE_REPOSITORY)
     private readonly profileRepo: IHandymanProfileRepository,
@@ -174,26 +179,42 @@ export class HandymanService {
     let profile: HandymanProfile;
 
     if (existing) {
-      profile = await this.prisma.handymanProfile.update({
-        where: { id: existing.id },
-        data: {
-          bio: dto.bio,
-          location: dto.location,
-          latitude: dto.latitude,
-          longitude: dto.longitude,
-          hourlyRate: dto.hourlyRate,
-          yearsOfExperience: dto.yearsOfExperience,
-          verificationStatus: VerificationStatus.PROFILE_COMPLETE,
-          categories: {
-            deleteMany: {},
-            create: dto.categoryIds.map((id) => ({
-              category: { connect: { id } },
-            })),
+      // Status is re-checked under the per-profile lock, in the same transaction
+      // as the write: a submit that committed after the unlocked read above
+      // leaves us a profile that is no longer UNVERIFIED, and we must not drag
+      // it back to PROFILE_COMPLETE (that would reopen document editing).
+      profile = await this.prisma.withProfileLock(existing.id, async (tx) => {
+        const current = await this.profileRepo.findById(existing.id, tx);
+        if (!current) {
+          throw new HandymanProfileNotFoundException();
+        }
+        if (current.verificationStatus !== VerificationStatus.UNVERIFIED) {
+          throw new InvalidVerificationTransitionException(
+            current.verificationStatus,
+            VerificationStatus.PROFILE_COMPLETE,
+          );
+        }
+        return tx.handymanProfile.update({
+          where: { id: existing.id },
+          data: {
+            bio: dto.bio,
+            location: dto.location,
+            latitude: dto.latitude,
+            longitude: dto.longitude,
+            hourlyRate: dto.hourlyRate,
+            yearsOfExperience: dto.yearsOfExperience,
+            verificationStatus: VerificationStatus.PROFILE_COMPLETE,
+            categories: {
+              deleteMany: {},
+              create: dto.categoryIds.map((id) => ({
+                category: { connect: { id } },
+              })),
+            },
           },
-        },
-        include: {
-          categories: { include: { category: true } },
-        },
+          include: {
+            categories: { include: { category: true } },
+          },
+        });
       });
     } else {
       profile = await this.profileRepo.create({
@@ -230,26 +251,40 @@ export class HandymanService {
 
     const { categoryIds, ...updateData } = dto as CompleteProfileDto & { categoryIds?: string[] };
 
-    // Direct Prisma needed for nested category deleteMany + create
-    if (categoryIds?.length) {
-      return this.prisma.handymanProfile.update({
+    // Under the per-profile lock, and refused while the documents are under
+    // review: this write bumps updatedAt, which is the version an admin binds a
+    // decision to, so an unlocked edit would make their review fail with a
+    // spurious 409 (or change what they are reviewing without them noticing).
+    return this.prisma.withProfileLock(profile.id, async (tx) => {
+      const current = await this.profileRepo.findById(profile.id, tx);
+      if (!current) {
+        throw new HandymanProfileNotFoundException();
+      }
+      if (current.verificationStatus === VerificationStatus.DOCUMENTS_SUBMITTED) {
+        throw new ForbiddenException('Cannot change your profile while it is under review');
+      }
+
+      // Direct Prisma needed for nested category deleteMany + create
+      return tx.handymanProfile.update({
         where: { id: profile.id },
         data: {
           ...updateData,
-          categories: {
-            deleteMany: {},
-            create: categoryIds.map((id: string) => ({
-              category: { connect: { id } },
-            })),
-          },
+          ...(categoryIds?.length
+            ? {
+                categories: {
+                  deleteMany: {},
+                  create: categoryIds.map((id: string) => ({
+                    category: { connect: { id } },
+                  })),
+                },
+              }
+            : {}),
         },
         include: {
           categories: { include: { category: true } },
         },
       });
-    }
-
-    return this.profileRepo.update(profile.id, updateData);
+    });
   }
 
   /**
@@ -292,6 +327,9 @@ export class HandymanService {
     });
 
     let document: HandymanDocument;
+    // Set once the callback has returned, i.e. the insert ran and only the
+    // COMMIT is left. Before that point any failure is a certain rollback.
+    let insertReturned = false;
     try {
       // Status is re-checked under the per-profile lock, in the same
       // transaction as the insert. A submit/approve either committed before us
@@ -304,7 +342,7 @@ export class HandymanService {
           throw new HandymanProfileNotFoundException();
         }
         this.assertDocumentsEditable(current.verificationStatus);
-        return this.documentRepo.create(
+        const created = await this.documentRepo.create(
           {
             handymanProfile: { connect: { id: profile.id } },
             type,
@@ -316,12 +354,22 @@ export class HandymanService {
           },
           tx,
         );
+        insertReturned = true;
+        return created;
       });
     } catch (error) {
-      // No row was committed, so the object just stored is an orphan: remove it.
-      // StorageService.delete swallows and logs its own failures, so cleanup
-      // can never mask the error we are about to rethrow.
-      await this.storage.delete(stored.key);
+      if (insertReturned) {
+        // The insert ran and the failure came from the COMMIT itself (dropped
+        // connection, timeout): the row may well have committed. Deleting the
+        // object could leave a committed row pointing at a missing file, so keep
+        // it. Worst case is an orphan object, which is logged for reconciliation.
+        this.logger.error(
+          `Commit outcome unknown for document upload; keeping stored object ${stored.key}: ${error}`,
+        );
+      } else {
+        // Rolled back for certain, so the object just stored is an orphan.
+        await this.cleanupStoredObject(stored.key);
+      }
       throw error;
     }
 
@@ -387,7 +435,33 @@ export class HandymanService {
     // Only after the row's deletion has committed: a failed storage delete
     // leaves an orphan object (which StorageService logs), never a row pointing
     // at a missing file, and a rolled-back delete never loses the object.
-    await this.storage.delete(fileKey);
+    await this.cleanupStoredObject(fileKey);
+  }
+
+  /**
+   * Best-effort, time-bounded storage delete for use after the database state is
+   * final. The S3 client has no request timeout, so an unbounded await could
+   * outlast the HTTP deadline and report a failure (408) for work that already
+   * committed. On timeout or error the object is logged as an orphan and the
+   * request carries on.
+   */
+  private async cleanupStoredObject(key: string): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), STORAGE_CLEANUP_TIMEOUT_MS);
+    });
+    try {
+      const outcome = await Promise.race([this.storage.delete(key).then(() => 'done'), timedOut]);
+      if (outcome === 'timeout') {
+        this.logger.error(
+          `Storage delete of ${key} did not finish within ${STORAGE_CLEANUP_TIMEOUT_MS}ms; object may be orphaned`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(`Storage delete of ${key} failed; object may be orphaned: ${error}`);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async submitDocuments(userId: string): Promise<HandymanProfile> {
@@ -408,7 +482,7 @@ export class HandymanService {
 
     // Status and documents are read under the per-profile lock, so uploads and
     // deletes cannot change the set between validation and the transition.
-    await this.prisma.withProfileLock(profile.id, async (tx) => {
+    const submitted = await this.prisma.withProfileLock(profile.id, async (tx) => {
       const current = await this.profileRepo.findById(profile.id, tx);
       if (!current) {
         throw new HandymanProfileNotFoundException();
@@ -448,6 +522,9 @@ export class HandymanService {
           VerificationStatus.DOCUMENTS_SUBMITTED,
         );
       }
+
+      // The row as this submission wrote it, read inside the lock.
+      return (await this.profileRepo.findById(profile.id, tx)) ?? current;
     });
 
     this.eventEmitter.emit(
@@ -455,7 +532,7 @@ export class HandymanService {
       new HandymanDocumentsSubmittedEvent(userId, profile.id, user.email),
     );
 
-    return (await this.profileRepo.findById(profile.id)) ?? profile;
+    return submitted;
   }
 
   // Fix #10: Use repository method with proper status filtering via Prisma

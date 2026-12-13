@@ -156,6 +156,11 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         // indefinitely. FOR NO KEY UPDATE serialises KYC paths just as well but
         // does not block FK checks (FOR KEY SHARE) from other tables.
         await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '5s'`);
+        // lock_timeout only bounds waiting for a lock. statement_timeout makes the
+        // server cancel any statement that runs longer, so a stalled query
+        // errors out, the transaction rolls back and the row lock and pooled
+        // connection are released (below the 10s transaction timeout).
+        await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '8s'`);
         await tx.$queryRaw`SELECT id FROM handyman_profiles WHERE id = ${profileId} FOR NO KEY UPDATE`;
         return fn(tx);
       },

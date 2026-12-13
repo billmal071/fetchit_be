@@ -34,7 +34,7 @@ describe('HandymanService', () => {
   let mockApplicationRepo: Record<string, jest.Mock>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let mockPrisma: any;
-  const mockTx = { __tx: true };
+  const mockTx = { __tx: true, handymanProfile: { update: jest.fn() } };
   let mockEventEmitter: { emit: jest.Mock };
   let mockStorage: Record<string, jest.Mock>;
 
@@ -77,6 +77,7 @@ describe('HandymanService', () => {
   };
 
   beforeEach(async () => {
+    mockTx.handymanProfile.update.mockReset();
     mockProfileRepo = {
       findByUserId: jest.fn(),
       findByUserIdWithDetails: jest.fn(),
@@ -386,12 +387,30 @@ describe('HandymanService', () => {
         ...mockProfile,
         verificationStatus: VerificationStatus.PROFILE_COMPLETE,
       };
-      mockPrisma.handymanProfile.update.mockResolvedValue(updatedProfile);
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+      mockTx.handymanProfile.update.mockResolvedValue(updatedProfile);
 
       const result = await service.completeProfile(userId, dto);
 
       expect(result).toEqual(updatedProfile);
-      expect(mockPrisma.handymanProfile.update).toHaveBeenCalled();
+      expect(mockPrisma.withProfileLock).toHaveBeenCalledWith(profileId, expect.any(Function));
+      expect(mockTx.handymanProfile.update).toHaveBeenCalled();
+    });
+
+    it('writes nothing when a submit moved the profile after the unlocked read', async () => {
+      mockProfileRepo.findByUserId.mockResolvedValue(mockProfile); // stale: UNVERIFIED
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue({ email: 'test@example.com' });
+      mockProfileRepo.findById.mockResolvedValue({
+        ...mockProfile,
+        verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED,
+      });
+
+      await expect(service.completeProfile(userId, dto)).rejects.toThrow(
+        InvalidVerificationTransitionException,
+      );
+      expect(mockProfileRepo.findById).toHaveBeenCalledWith(profileId, mockTx);
+      expect(mockTx.handymanProfile.update).not.toHaveBeenCalled();
+      expect(mockEventEmitter.emit).not.toHaveBeenCalled();
     });
 
     it('should throw on invalid status transition', async () => {
@@ -404,6 +423,54 @@ describe('HandymanService', () => {
       await expect(service.completeProfile(userId, dto)).rejects.toThrow(
         InvalidVerificationTransitionException,
       );
+    });
+  });
+
+  describe('updateProfile', () => {
+    it('updates under the lock when the profile is not under review', async () => {
+      mockProfileRepo.findByUserId.mockResolvedValue(mockProfile);
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+      mockTx.handymanProfile.update.mockResolvedValue({ ...mockProfile, bio: 'new' });
+
+      const result = await service.updateProfile(userId, { bio: 'new' });
+
+      expect(result.bio).toBe('new');
+      expect(mockPrisma.withProfileLock).toHaveBeenCalledWith(profileId, expect.any(Function));
+      expect(mockTx.handymanProfile.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: profileId }, data: { bio: 'new' } }),
+      );
+    });
+
+    it('replaces categories when categoryIds are given', async () => {
+      mockProfileRepo.findByUserId.mockResolvedValue(mockProfile);
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+      mockTx.handymanProfile.update.mockResolvedValue(mockProfile);
+
+      await service.updateProfile(userId, { categoryIds: ['cat-1'] });
+
+      expect(mockTx.handymanProfile.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            categories: {
+              deleteMany: {},
+              create: [{ category: { connect: { id: 'cat-1' } } }],
+            },
+          },
+        }),
+      );
+    });
+
+    it('refuses (and writes nothing) while the documents are under review, so the admin version is not bumped', async () => {
+      mockProfileRepo.findByUserId.mockResolvedValue(mockProfile); // stale read
+      mockProfileRepo.findById.mockResolvedValue({
+        ...mockProfile,
+        verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED,
+      });
+
+      await expect(service.updateProfile(userId, { bio: 'new' })).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(mockTx.handymanProfile.update).not.toHaveBeenCalled();
     });
   });
 
@@ -562,6 +629,27 @@ describe('HandymanService', () => {
     });
   });
 
+  describe('uploadDocumentFile commit outcome', () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+
+    it('keeps the stored object when the failure comes after the insert ran (commit outcome unknown)', async () => {
+      mockProfileRepo.findByUserId.mockResolvedValue(mockProfile);
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+      mockDocumentRepo.create.mockResolvedValue(mockDocument);
+      mockPrisma.withProfileLock.mockImplementationOnce(
+        async (_id: string, fn: (tx: unknown) => Promise<unknown>) => {
+          await fn(mockTx);
+          throw new Error('connection dropped during commit');
+        },
+      );
+
+      await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
+        'connection dropped during commit',
+      );
+      expect(mockStorage.delete).not.toHaveBeenCalled();
+    });
+  });
+
   describe('deleteDocument', () => {
     const profileComplete = {
       ...mockProfile,
@@ -590,11 +678,56 @@ describe('HandymanService', () => {
         mockTx,
       );
       expect(mockPrisma.withProfileLock).toHaveBeenCalledWith(profileId, expect.any(Function));
-      // The stored object goes only after the locked transaction has finished.
-      expect(mockPrisma.withProfileLock.mock.invocationCallOrder[0]).toBeLessThan(
-        mockStorage.delete.mock.invocationCallOrder[0],
-      );
       expect(mockStorage.delete).toHaveBeenCalledWith(mockDocument.fileKey);
+    });
+
+    it('deletes the stored object only after the transaction has committed', async () => {
+      mockProfileRepo.findByUserId.mockResolvedValue(profileComplete);
+      mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+      mockDocumentRepo.deleteByIdAndProfileId.mockResolvedValue(true);
+      let commit!: () => void;
+      const committed = new Promise<void>((resolve) => {
+        commit = resolve;
+      });
+      // Callback runs, then the "commit" is still pending until we release it.
+      mockPrisma.withProfileLock.mockImplementationOnce(
+        async (_id: string, fn: (tx: unknown) => Promise<unknown>) => {
+          const result = await fn(mockTx);
+          await committed;
+          return result;
+        },
+      );
+
+      const pending = service.deleteDocument(userId, 'doc-1');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mockDocumentRepo.deleteByIdAndProfileId).toHaveBeenCalled();
+      expect(mockStorage.delete).not.toHaveBeenCalled();
+
+      commit();
+      await pending;
+      expect(mockStorage.delete).toHaveBeenCalledTimes(1);
+      expect(mockStorage.delete).toHaveBeenCalledWith(mockDocument.fileKey);
+    });
+
+    describe('with a stalled storage delete', () => {
+      afterEach(() => jest.useRealTimers());
+
+      it('still succeeds (the row delete committed) once the cleanup time bound passes', async () => {
+        jest.useFakeTimers();
+        mockProfileRepo.findByUserId.mockResolvedValue(profileComplete);
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.deleteByIdAndProfileId.mockResolvedValue(true);
+        mockStorage.delete.mockReturnValue(new Promise(() => undefined)); // never settles
+        const errorSpy = jest
+          .spyOn((service as unknown as { logger: { error: jest.Mock } }).logger, 'error')
+          .mockImplementation(() => undefined);
+
+        const pending = service.deleteDocument(userId, 'doc-1');
+        await jest.advanceTimersByTimeAsync(5_000);
+
+        await expect(pending).resolves.toBeUndefined();
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(mockDocument.fileKey));
+      });
     });
 
     it('404s for an unknown document or one owned by someone else, touching nothing', async () => {
@@ -686,6 +819,8 @@ describe('HandymanService', () => {
       const result = await service.submitDocuments(userId);
 
       expect(result).toEqual(submittedProfile);
+      // The returned row is read inside the lock, after the transition.
+      expect(mockProfileRepo.findById).toHaveBeenLastCalledWith(profileId, mockTx);
       expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
         profileId,
         [VerificationStatus.PROFILE_COMPLETE, VerificationStatus.REJECTED],

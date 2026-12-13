@@ -76,9 +76,11 @@ describe('PrismaService.withProfileLock', () => {
 
     expect(result).toBe('done');
     expect(order[0]).toContain('lock_timeout');
-    expect(order[1]).toMatch(/FOR NO KEY UPDATE.*:p-1$/);
-    expect(order[1]).toContain('handyman_profiles');
-    expect(order[2]).toBe('fn');
+    // Server-side cap on a running statement, below the 10s transaction timeout.
+    expect(order[1]).toContain('statement_timeout');
+    expect(order[2]).toMatch(/FOR NO KEY UPDATE.*:p-1$/);
+    expect(order[2]).toContain('handyman_profiles');
+    expect(order[3]).toBe('fn');
     // Short transaction: bounded wait and runtime.
     expect($transaction.mock.calls[0][1]).toEqual({ maxWait: 5_000, timeout: 10_000 });
   });

@@ -550,10 +550,18 @@ describe('AdminVerificationService', () => {
         mockDocumentRepo.findById.mockResolvedValue(mockDocument);
         mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
         mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
         mockAuditService.log.mockRejectedValue(new Error('audit down'));
 
-        await expect(service.reviewDocument(profileId, 'doc-1', adminUserId, dto)).rejects.toThrow(
-          'audit down',
+        await expect(
+          service.reviewDocument(profileId, 'doc-1', adminUserId, dto),
+        ).resolves.toBeDefined();
+
+        // The committed rejection is still notified despite the audit failure.
+        expect(mockEventEmitter.emit).toHaveBeenCalledWith(
+          EVENTS.HANDYMAN_REJECTED,
+          expect.objectContaining({ handymanProfileId: profileId }),
         );
 
         // The essential transition ran (inside the lock) before any audit work.

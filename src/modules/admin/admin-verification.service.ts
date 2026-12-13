@@ -391,13 +391,20 @@ export class AdminVerificationService {
     });
 
     // Committed. Everything below is audit/notification work.
-    await this.auditService.log({
-      userId: adminUserId,
-      action: AUDIT_ACTIONS.DOCUMENT_REVIEW,
-      entity: 'HandymanDocument',
-      entityId: docId,
-      details: { status: dto.status },
-    });
+    // Best-effort: the review has already committed, and a retry cannot redo the
+    // notification below (the profile is no longer under review), so an audit
+    // failure must not abort it.
+    try {
+      await this.auditService.log({
+        userId: adminUserId,
+        action: AUDIT_ACTIONS.DOCUMENT_REVIEW,
+        entity: 'HandymanDocument',
+        entityId: docId,
+        details: { status: dto.status },
+      });
+    } catch (error) {
+      this.logger.error(`Failed to record DOCUMENT_REVIEW for document ${docId}: ${error}`);
+    }
 
     // Also a DOCUMENT_ACCESS entry, distinct from DOCUMENT_REVIEW above: an
     // auditor filtering "every time a signed URL was issued for this
