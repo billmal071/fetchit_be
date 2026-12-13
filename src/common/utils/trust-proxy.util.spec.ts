@@ -18,6 +18,17 @@ describe('trust-proxy util', () => {
   });
 
   describe('applyTrustProxy', () => {
+    const originalTrustProxy = process.env.TRUST_PROXY;
+
+    beforeEach(() => {
+      delete process.env.TRUST_PROXY;
+    });
+
+    afterEach(() => {
+      if (originalTrustProxy === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = originalTrustProxy;
+    });
+
     const run = (value?: string) => {
       const set = jest.fn();
       applyTrustProxy({ set }, value);
