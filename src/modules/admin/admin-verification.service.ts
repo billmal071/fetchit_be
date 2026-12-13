@@ -122,7 +122,7 @@ export class AdminVerificationService {
     // read and the transition written under the per-profile lock, so a
     // concurrent reviewDocument / upload / delete / reject cannot change them in
     // between. Events and audit run after the commit.
-    await this.prisma.withProfileLock(profileId, async (tx) => {
+    const decided = await this.prisma.withProfileLock(profileId, async (tx) => {
       const current = await this.lockedPendingProfile(
         tx,
         profileId,
@@ -153,6 +153,7 @@ export class AdminVerificationService {
         current.updatedAt,
         tx,
       );
+      return this.reloadProfile(profileId, tx);
     });
 
     this.notify(
@@ -161,7 +162,7 @@ export class AdminVerificationService {
     );
     await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_APPROVE, profileId);
 
-    return this.reloadProfile(profileId);
+    return decided;
   }
 
   async rejectHandyman(
@@ -173,7 +174,7 @@ export class AdminVerificationService {
     const profile = await this.findPendingProfile(profileId, VerificationStatus.REJECTED);
     const user = await this.loadUser(profile.userId);
 
-    await this.prisma.withProfileLock(profileId, async (tx) => {
+    const decided = await this.prisma.withProfileLock(profileId, async (tx) => {
       const current = await this.lockedPendingProfile(
         tx,
         profileId,
@@ -188,6 +189,7 @@ export class AdminVerificationService {
         current.updatedAt,
         tx,
       );
+      return this.reloadProfile(profileId, tx);
     });
 
     this.notify(
@@ -198,7 +200,7 @@ export class AdminVerificationService {
       reason: dto.reason,
     });
 
-    return this.reloadProfile(profileId);
+    return decided;
   }
 
   /** Unlocked read for the 404 / early status check and to find the user to notify. */
@@ -240,8 +242,12 @@ export class AdminVerificationService {
     return profile;
   }
 
-  private async reloadProfile(profileId: string): Promise<HandymanProfile> {
-    const profile = await this.profileRepo.findById(profileId);
+  /** The row as the decision wrote it, read inside the lock. */
+  private async reloadProfile(
+    profileId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<HandymanProfile> {
+    const profile = await this.profileRepo.findById(profileId, tx);
     if (!profile) {
       throw new ResourceNotFoundException('HandymanProfile', profileId);
     }

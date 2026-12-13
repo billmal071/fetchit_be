@@ -142,6 +142,40 @@ describe('AdminVerificationService', () => {
     });
   });
 
+  describe('decision result is read inside the lock', () => {
+    it.each(['approve', 'reject'])(
+      '%s returns the row its own transaction wrote, not a post-commit reload',
+      async (kind) => {
+        const written = { ...mockProfile, verificationStatus: VerificationStatus.REJECTED };
+        const resubmitted = {
+          ...mockProfile,
+          verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED,
+        };
+        // Third read is inside the lock; a fourth (post-commit) would be the resubmission.
+        mockProfileRepo.findById
+          .mockResolvedValueOnce(mockProfile)
+          .mockResolvedValueOnce(mockProfile)
+          .mockResolvedValueOnce(written)
+          .mockResolvedValue(resubmitted);
+        mockDocumentRepo.findByProfileId.mockResolvedValue([
+          { ...mockDocument, id: 'd1', type: 'GOVERNMENT_ID', status: 'APPROVED' },
+          { ...mockDocument, id: 'd2', type: 'SELFIE', status: 'APPROVED' },
+        ]);
+        mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+        mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+
+        const result =
+          kind === 'approve'
+            ? await service.approveHandyman(profileId, adminUserId)
+            : await service.rejectHandyman(profileId, adminUserId, { reason: 'unclear' });
+
+        expect(result).toEqual(written);
+        expect(mockProfileRepo.findById).toHaveBeenCalledTimes(3);
+        expect(mockProfileRepo.findById).toHaveBeenLastCalledWith(profileId, mockTx);
+      },
+    );
+  });
+
   describe('approveHandyman', () => {
     const approvedDocs = [
       { ...mockDocument, id: 'd1', type: 'GOVERNMENT_ID', status: 'APPROVED' },
