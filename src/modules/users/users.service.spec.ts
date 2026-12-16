@@ -19,6 +19,7 @@ const mockUser: User = {
   email: 'john@example.com',
   password: 'hashed_password',
   role: UserRole.CUSTOMER,
+  adminRole: null,
   status: UserStatus.ACTIVE,
   emailVerified: true,
   refreshToken: null,

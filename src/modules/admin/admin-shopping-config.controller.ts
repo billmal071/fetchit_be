@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { AdminShoppingConfigService } from './admin-shopping-config.service';
 import { ShoppingConfigResponseDto, UpdateShoppingConfigDto } from './dto';
+import { AdminPermission } from '@common/decorators/admin-permission.decorator';
 import { Roles } from '@common/decorators/roles.decorator';
 import { CurrentUser } from '@common/decorators/current-user.decorator';
 import { ApiErrorResponses, ApiSuccessResponse } from '@/common/decorators';
@@ -11,6 +12,7 @@ import { IRequestUser } from '@common/interfaces';
 @ApiTags('Admin - Shopping Config')
 @Controller('admin/shopping-config')
 @Roles(UserRole.ADMIN)
+@AdminPermission('settings.manage')
 @ApiBearerAuth()
 export class AdminShoppingConfigController {
   constructor(private readonly service: AdminShoppingConfigService) {}

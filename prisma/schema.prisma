@@ -8,6 +8,15 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// What an ADMIN may do. The permissions each one carries are in code:
+// src/common/constants/admin-access.ts. Only meaningful while role = ADMIN.
+enum AdminRole {
+  SUPER_ADMIN
+  OPERATIONS
+  SUPPORT
+  VIEWER
+}
+
 enum UserRole {
   ADMIN
   CUSTOMER
@@ -33,6 +42,8 @@ model User {
   email         String       @unique @db.VarChar(255)
   password      String?
   role          UserRole     @default(CUSTOMER)
+  // Null for everyone who is not an ADMIN. An ADMIN without one can sign in but do nothing.
+  adminRole     AdminRole?   @map("admin_role")
   status        UserStatus   @default(PENDING)
   // Bug #12: superseded by RefreshSession — no code reads or writes this
   // anymore. Deliberately NOT dropped in the same migration/deploy that

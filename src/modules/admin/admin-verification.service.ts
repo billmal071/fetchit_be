@@ -10,7 +10,6 @@ import {
 } from '@/database/repositories';
 import { PrismaService } from '@/database/prisma.service';
 import { AuditService } from '@common/services/audit.service';
-import { PaginationDto } from '@common/dto/pagination.dto';
 import { createPaginationMeta } from '@common/utils/pagination.util';
 import { EVENTS, AUDIT_ACTIONS, CACHE_TTL } from '@common/constants';
 import { IDocumentWithSignedUrl } from '@common/interfaces';
@@ -21,7 +20,7 @@ import {
 } from '@common/exceptions/domain.exception';
 import { HandymanVerifiedEvent, HandymanRejectedEvent } from '@common/events';
 import { IPaginatedResult } from '@common/interfaces';
-import { RejectHandymanDto, ReviewDocumentDto } from './dto';
+import { HandymanVerificationQueryDto, RejectHandymanDto, ReviewDocumentDto } from './dto';
 
 @Injectable()
 export class AdminVerificationService {
@@ -38,14 +37,19 @@ export class AdminVerificationService {
     private readonly storage: StorageService,
   ) {}
 
-  async getPendingHandymen(pagination: PaginationDto): Promise<IPaginatedResult<HandymanProfile>> {
+  async getPendingHandymen(
+    pagination: HandymanVerificationQueryDto,
+  ): Promise<IPaginatedResult<HandymanProfile>> {
     const page = pagination.page ?? 1;
     const limit = pagination.limit ?? 10;
     const skip = pagination.skip;
+    const where = {
+      verificationStatus: pagination.status ?? VerificationStatus.DOCUMENTS_SUBMITTED,
+    };
 
     const [profiles, total] = await Promise.all([
       this.prisma.handymanProfile.findMany({
-        where: { verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED },
+        where,
         include: {
           user: {
             select: { id: true, username: true, email: true, avatar: true },
@@ -56,7 +60,7 @@ export class AdminVerificationService {
         orderBy: { createdAt: 'desc' },
       }),
       this.prisma.handymanProfile.count({
-        where: { verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED },
+        where,
       }),
     ]);
 

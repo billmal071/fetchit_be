@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger'
 import { UserRole } from '@prisma/client';
 import { AdminShopperVerificationService } from './admin-shopper-verification.service';
 import { ApproveShopperDto, RejectShopperDto, ShopperApplicationQueryDto } from './dto';
+import { AdminPermission } from '@common/decorators/admin-permission.decorator';
 import { Roles } from '@common/decorators/roles.decorator';
 import { CurrentUser } from '@common/decorators/current-user.decorator';
 import { ApiErrorResponses, ApiPaginatedResponse, ApiSuccessResponse } from '@/common/decorators';
@@ -14,6 +15,7 @@ import { SUCCESS_MESSAGES } from '@common/constants';
 @ApiTags('Admin - Shopper Verification')
 @Controller('admin/shopper-verification')
 @Roles(UserRole.ADMIN)
+@AdminPermission('verifications.manage')
 @ApiBearerAuth()
 export class AdminShopperVerificationController {
   constructor(private readonly service: AdminShopperVerificationService) {}

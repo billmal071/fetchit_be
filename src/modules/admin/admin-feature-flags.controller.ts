@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger'
 import { UserRole } from '@prisma/client';
 import { AdminFeatureFlagsService } from './admin-feature-flags.service';
 import { FeatureFlagAdminResponseDto, UpdateFeatureFlagDto } from './dto';
+import { AdminPermission } from '@common/decorators/admin-permission.decorator';
 import { Roles } from '@common/decorators/roles.decorator';
 import { CurrentUser } from '@common/decorators/current-user.decorator';
 import { ApiErrorResponses, ApiSuccessResponse } from '@/common/decorators';
@@ -11,6 +12,7 @@ import { IRequestUser } from '@common/interfaces';
 @ApiTags('Admin - Feature Flags')
 @Controller('admin/feature-flags')
 @Roles(UserRole.ADMIN)
+@AdminPermission('settings.manage')
 @ApiBearerAuth()
 export class AdminFeatureFlagsController {
   constructor(private readonly service: AdminFeatureFlagsService) {}

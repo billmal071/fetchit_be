@@ -24,7 +24,7 @@ import {
 } from './dto';
 import { PaginationDto } from '@/common/dto';
 import { ParseUUIDPipe } from '@/common/pipes';
-import { Roles, CurrentUser, Public } from '@/common/decorators';
+import { AdminPermission, Roles, CurrentUser, Public } from '@/common/decorators';
 import { ApiSuccessResponse, ApiPaginatedResponse, ApiErrorResponses } from '@/common/decorators';
 import { UserRole } from '@/common/enums';
 import { IPaginatedResult, IRequestUser } from '@/common/interfaces';
@@ -38,6 +38,7 @@ export class UsersController {
 
   @Get()
   @Roles(UserRole.ADMIN)
+  @AdminPermission('users.view')
   @ApiOperation({
     summary: 'Get all users (Admin only)',
     description: 'List all users with pagination. Admin only.',
@@ -98,6 +99,7 @@ export class UsersController {
 
   @Get(':id')
   @Roles(UserRole.ADMIN)
+  @AdminPermission('users.view')
   @ApiOperation({
     summary: 'Get user by ID (Admin only)',
     description: 'Get a specific user by ID. Admin only.',
@@ -131,9 +133,12 @@ export class UsersController {
 
   @Patch(':id')
   @Roles(UserRole.ADMIN)
+  @AdminPermission('team.manage')
   @ApiOperation({
     summary: 'Update user by ID (Admin only)',
-    description: 'Update a user by ID. Admin only.',
+    description:
+      'Update a user by ID. Super admins only: it is not audited and has no safety checks. ' +
+      'Prefer the /admin/users routes.',
   })
   @ApiParam({ name: 'id', description: 'UUID of the resource' })
   @ApiSuccessResponse(UserResponseDto)
@@ -148,10 +153,13 @@ export class UsersController {
 
   @Delete(':id')
   @Roles(UserRole.ADMIN)
+  @AdminPermission('team.manage')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary: 'Delete user by ID (Admin only)',
-    description: 'Soft-delete a user by ID. Admin only.',
+    description:
+      'Soft-delete a user by ID. Super admins only: it is not audited and has no safety checks. ' +
+      'Prefer DELETE /admin/users/:id.',
   })
   @ApiParam({ name: 'id', description: 'UUID of the resource' })
   @ApiErrorResponses()

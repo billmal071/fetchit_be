@@ -3,6 +3,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { WaitlistService } from './waitlist.service';
 import { CreateWaitlistDto, WaitlistResponseDto, WaitlistAdminResponseDto } from './dto';
 import {
+  AdminPermission,
   Public,
   Roles,
   ApiCreatedSuccessResponse,
@@ -20,6 +21,7 @@ export class WaitlistController {
 
   @Get()
   @Roles(UserRole.ADMIN)
+  @AdminPermission('waitlist.view')
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Get all waitlist entries (Admin only)',
