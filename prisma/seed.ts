@@ -1,4 +1,4 @@
-import { PrismaClient, UserRole, UserStatus } from '@prisma/client';
+import { AdminRole, PrismaClient, UserRole, UserStatus } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as readline from 'readline';
 import { buildPrismaClientConfig } from '../src/database/prisma.service';
@@ -75,6 +75,7 @@ async function seedAdmin(): Promise<void> {
       username,
       password: hashedPassword,
       role: UserRole.ADMIN,
+      adminRole: AdminRole.SUPER_ADMIN,
       status: UserStatus.ACTIVE,
       emailVerified: true,
     },

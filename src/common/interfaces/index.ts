@@ -1,3 +1,5 @@
+import type { AdminRole } from '@prisma/client';
+
 export interface IApiResponse<T> {
   success: boolean;
   message: string;
@@ -55,6 +57,8 @@ export interface IRequestUser {
   id: string;
   email: string;
   role: string;
+  /** ADMIN accounts only; decides what they may do (see constants/admin-access). */
+  adminRole?: AdminRole | null;
 }
 
 export interface IPaginationOptions {

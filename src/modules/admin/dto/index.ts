@@ -5,3 +5,4 @@ export * from './reject-shopper.dto';
 export * from './shopper-application-query.dto';
 export * from './shopping-config.dto';
 export * from './feature-flag.dto';
+export * from './admin-console.dto';

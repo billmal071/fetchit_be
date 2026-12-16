@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { User, Prisma, UserStatus, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { IUserRepository } from './interfaces';
+import { emailMatch } from '@common/utils';
 
 @Injectable()
 export class UserRepository implements IUserRepository {
@@ -18,9 +19,14 @@ export class UserRepository implements IUserRepository {
   }
 
   async findByEmail(email: string): Promise<User | null> {
-    return this.prisma.user.findFirst({
-      where: { email, deletedAt: null },
-    });
+    // Emails differing only in capitals may already exist, so the exact one wins.
+    return (
+      (await this.prisma.user.findFirst({ where: { email, deletedAt: null } })) ??
+      this.prisma.user.findFirst({
+        where: { email: emailMatch(email), deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+      })
+    );
   }
 
   async findByUsername(username: string): Promise<User | null> {
@@ -124,7 +130,7 @@ export class UserRepository implements IUserRepository {
 
   async emailExists(email: string): Promise<boolean> {
     const user = await this.prisma.user.findFirst({
-      where: { email, deletedAt: null },
+      where: { email: emailMatch(email), deletedAt: null },
       select: { id: true },
     });
     return !!user;

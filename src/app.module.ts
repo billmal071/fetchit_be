@@ -32,7 +32,7 @@ import { GlobalExceptionFilter, PrismaExceptionFilter } from '@/common/filters';
 import { ResponseInterceptor, LoggingInterceptor, TimeoutInterceptor } from '@/common/interceptors';
 import { ALL_ROUTES, CorrelationIdMiddleware } from '@common/middleware/correlation-id.middleware';
 import { JwtAuthGuard } from '@/modules/auth/guards';
-import { RolesGuard } from '@/common/guards';
+import { AdminPermissionGuard, RolesGuard } from '@/common/guards';
 
 @Module({
   imports: [
@@ -141,6 +141,12 @@ import { RolesGuard } from '@/common/guards';
     {
       provide: APP_GUARD,
       useClass: RolesGuard,
+    },
+
+    // Global Admin Permission Guard (only acts on routes marked @AdminPermission)
+    {
+      provide: APP_GUARD,
+      useClass: AdminPermissionGuard,
     },
 
     // Global Throttler Guard

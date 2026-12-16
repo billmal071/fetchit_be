@@ -3,12 +3,12 @@ import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam } from '@nestjs/swagger'
 import { UserRole } from '@prisma/client';
 import type { HandymanProfile } from '@prisma/client';
 import { AdminVerificationService } from './admin-verification.service';
-import { RejectHandymanDto, ReviewDocumentDto } from './dto';
+import { HandymanVerificationQueryDto, RejectHandymanDto, ReviewDocumentDto } from './dto';
+import { AdminPermission } from '@common/decorators/admin-permission.decorator';
 import { Roles } from '@common/decorators/roles.decorator';
 import { CurrentUser } from '@common/decorators/current-user.decorator';
 import { ApiSuccessResponse, ApiPaginatedResponse, ApiErrorResponses } from '@/common/decorators';
 import { HandymanProfileResponseDto, HandymanDocumentResponseDto } from '@modules/handyman/dto';
-import { PaginationDto } from '@common/dto/pagination.dto';
 import { IRequestUser } from '@common/interfaces';
 import type { IMeta, IDocumentWithSignedUrl } from '@common/interfaces';
 import { SUCCESS_MESSAGES } from '@common/constants';
@@ -16,21 +16,23 @@ import { SUCCESS_MESSAGES } from '@common/constants';
 @ApiTags('Admin - Handyman Verification')
 @Controller('admin/handyman-verification')
 @Roles(UserRole.ADMIN)
+@AdminPermission('verifications.manage')
 @ApiBearerAuth()
 export class AdminVerificationController {
   constructor(private readonly adminVerificationService: AdminVerificationService) {}
 
   @Get()
   @ApiOperation({
-    summary: 'Get pending handyman verification requests',
-    description: 'List handyman profiles with DOCUMENTS_SUBMITTED status, awaiting admin review.',
+    summary: 'List handyman profiles by verification status',
+    description:
+      'Newest first. Without a status it lists the ones awaiting review (DOCUMENTS_SUBMITTED).',
   })
   @ApiPaginatedResponse(HandymanProfileResponseDto)
   @ApiErrorResponses()
   async getPendingHandymen(
-    @Query() pagination: PaginationDto,
+    @Query() query: HandymanVerificationQueryDto,
   ): Promise<{ data: HandymanProfile[]; meta: IMeta }> {
-    return this.adminVerificationService.getPendingHandymen(pagination);
+    return this.adminVerificationService.getPendingHandymen(query);
   }
 
   @Get(':id')

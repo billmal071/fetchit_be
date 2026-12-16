@@ -3,6 +3,7 @@ import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam } from '@nestjs/swagger'
 import { ServiceCategoriesService } from './service-categories.service';
 import { CreateCategoryDto, UpdateCategoryDto, CategoryResponseDto } from './dto';
 import { Public } from '@common/decorators/public.decorator';
+import { AdminPermission } from '@common/decorators/admin-permission.decorator';
 import { Roles } from '@common/decorators/roles.decorator';
 import {
   ApiSuccessResponse,
@@ -33,6 +34,7 @@ export class ServiceCategoriesController {
 
   @Post()
   @Roles(UserRole.ADMIN)
+  @AdminPermission('catalogue.manage')
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Create a service category (Admin only)',
@@ -50,6 +52,7 @@ export class ServiceCategoriesController {
 
   @Patch(':id')
   @Roles(UserRole.ADMIN)
+  @AdminPermission('catalogue.manage')
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Update a service category (Admin only)',
@@ -69,6 +72,7 @@ export class ServiceCategoriesController {
 
   @Delete(':id')
   @Roles(UserRole.ADMIN)
+  @AdminPermission('catalogue.manage')
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Deactivate a service category (Admin only)',
