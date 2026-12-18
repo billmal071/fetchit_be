@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PasswordReset, Prisma } from '@prisma/client';
 import { BadRequestException } from '@/common/exceptions';
+import { advanceTokensValidAfter } from '@/common/utils/tokens-valid-after.util';
 import { ERROR_MESSAGES } from '@/common/constants';
 import { PrismaService } from '../prisma.service';
 import { IPasswordResetRepository, PasswordResetWithUser } from './interfaces';
@@ -114,14 +115,7 @@ export class PasswordResetRepository implements IPasswordResetRepository {
       // tokensValidAfter also kills already-issued access tokens. It must be
       // monotonic: a concurrent reset that sampled an older timestamp must not
       // move the cutoff backwards and resurrect tokens a newer reset rejected.
-      const cutoff = new Date();
-      await tx.user.updateMany({
-        where: {
-          id: userId,
-          OR: [{ tokensValidAfter: null }, { tokensValidAfter: { lt: cutoff } }],
-        },
-        data: { tokensValidAfter: cutoff },
-      });
+      await advanceTokensValidAfter(tx, userId);
 
       // A password reset must kill every existing session.
       await tx.refreshSession.updateMany({

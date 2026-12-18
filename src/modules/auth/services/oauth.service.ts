@@ -9,6 +9,7 @@ import { IAppConfig, IJwtConfig } from '@/config';
 import { IJwtPayload, ITokens } from '@/common/interfaces';
 import { BadRequestException } from '@/common/exceptions';
 import { hashToken } from '@/common/utils';
+import { advanceTokensValidAfter } from '@/common/utils/tokens-valid-after.util';
 import { EmailService } from '@/jobs/services';
 import { REFRESH_SESSION_REPOSITORY, IRefreshSessionRepository } from '@/database/repositories';
 
@@ -159,8 +160,6 @@ export class OAuthService {
             onboardedAt: null,
             role: UserRole.CUSTOMER,
             username,
-            // Kills access tokens minted by /auth/register before the link.
-            tokensValidAfter: new Date(),
           },
         });
         const wasUnverified = flipped.count > 0;
@@ -190,6 +189,10 @@ export class OAuthService {
         });
 
         if (wasUnverified) {
+          // Kills access tokens minted by /auth/register before the link.
+          // Monotonic and sampled after the flip above holds the row lock, so a
+          // concurrent password reset's later cutoff is never overwritten.
+          await advanceTokensValidAfter(tx, existingUser.id);
           await tx.refreshSession.updateMany({
             where: { userId: existingUser.id, revokedAt: null },
             data: { revokedAt: new Date() },

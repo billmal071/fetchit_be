@@ -191,9 +191,22 @@ describe('OAuthService', () => {
           onboardedAt: null,
           role: 'CUSTOMER',
           username: expect.stringMatching(/^test_/),
-          tokensValidAfter: expect.any(Date),
         }),
       });
+      // Flip must NOT write the cutoff itself: it is a separate monotonic write.
+      const flipData = (
+        tx.user.updateMany.mock.calls[0] as unknown as [{ data: Record<string, unknown> }]
+      )[0].data;
+      expect(flipData).not.toHaveProperty('tokensValidAfter');
+      const cutoffCall = (
+        tx.user.updateMany.mock.calls as unknown as [
+          { where: { id: string; OR?: unknown[] }; data: { tokensValidAfter?: Date } },
+        ][]
+      ).find(([a]) => a.data.tokensValidAfter)![0];
+      expect(cutoffCall.where.OR).toEqual([
+        { tokensValidAfter: null },
+        { tokensValidAfter: { lt: cutoffCall.data.tokensValidAfter } },
+      ]);
       expect(tx.user.updateMany).toHaveBeenCalledWith({
         where: { id: 'u1', status: 'PENDING' },
         data: { status: 'ACTIVE' },
