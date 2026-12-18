@@ -16,6 +16,16 @@ module.exports = {
     jest: true,
   },
   ignorePatterns: ['.eslintrc.js', 'test/**/*.ts'],
+  overrides: [
+    {
+      // Return types on test helpers and inline callbacks are noise.
+      files: ['**/*.spec.ts'],
+      rules: {
+        '@typescript-eslint/explicit-function-return-type': 'off',
+        '@typescript-eslint/explicit-module-boundary-types': 'off',
+      },
+    },
+  ],
   rules: {
     '@typescript-eslint/interface-name-prefix': 'off',
     '@typescript-eslint/explicit-function-return-type': 'warn',

@@ -179,11 +179,14 @@ describe('ShoppingRequestRepository', () => {
       const prisma = { $executeRaw: jest.fn(async () => 2) };
       const repo = new ShoppingRequestRepository(prisma as unknown as PrismaService);
       const count = await repo.expireElapsed(scope, NOW);
-      const [strings, ...values] = prisma.$executeRaw.mock.calls[0] as unknown as [
+      const [rawStrings, ...rawValues] = prisma.$executeRaw.mock.calls[0] as unknown as [
         TemplateStringsArray,
         ...unknown[],
       ];
-      return { count, sql: strings.join('?').replace(/\s+/g, ' '), values };
+      // Prisma flattens the nested Prisma.sql fragment when it runs the query; do the same.
+      const flat = Prisma.sql(rawStrings, ...rawValues);
+      const sql = flat.strings.join('?').replace(/\s+/g, ' ');
+      return { count, sql, values: flat.values };
     };
 
     it('is ONE conditional UPDATE: still OPEN, bidding closed before the window, no acceptable offer left', async () => {
@@ -194,12 +197,16 @@ describe('ShoppingRequestRepository', () => {
       expect(sql).toContain('r.customer_id = ?');
       // the window is each request's OWN snapshot, never a value passed in
       expect(sql).toContain(
-        'r.offer_deadline + make_interval(mins => r.offer_acceptance_window_minutes) < ?',
+        "r.offer_deadline + make_interval(mins => r.offer_acceptance_window_minutes) < (?::timestamptz AT TIME ZONE 'UTC')",
       );
       expect(sql).toContain(
-        "NOT EXISTS ( SELECT 1 FROM shopping_offers o WHERE o.request_id = r.id AND o.state = 'PENDING' AND o.expires_at > ? )",
+        "NOT EXISTS ( SELECT 1 FROM shopping_offers o WHERE o.request_id = r.id AND o.state = 'PENDING' AND o.expires_at > (?::timestamptz AT TIME ZONE 'UTC') )",
       );
-      expect(values).toContainEqual(NOW);
+      // the instant is bound as an explicit UTC wall-clock, never a bare Date (timestamptz
+      // would shift by the session timezone against these zone-less columns)
+      expect(sql).toContain("::timestamptz AT TIME ZONE 'UTC'");
+      expect(values).not.toContainEqual(NOW);
+      expect(values).toContain(NOW.toISOString());
       expect(values).toContain('cust-1');
     });
 

@@ -45,6 +45,10 @@ const url = process.env.SHOPPING_TEST_DATABASE_URL;
 const suite = url ? describe : describe.skip;
 
 suite('shopping repositories (real Postgres)', () => {
+  // The race tests loop 8-15 times over real round-trips; the 5s default is
+  // too tight on a shared CI runner.
+  jest.setTimeout(60_000);
+
   const db = new PrismaClient({ datasourceUrl: url });
   const prisma = db as unknown as PrismaService;
   const requests = new ShoppingRequestRepository(prisma);
@@ -2680,7 +2684,7 @@ suite('shopping repositories (real Postgres)', () => {
         )[0].w;
       /** Move the bidding deadline to `minutesAgo` minutes in the past. */
       const closeBiddingAgo = (id: string, minutesAgo: number) =>
-        db.$executeRaw`UPDATE shopping_requests SET offer_deadline = now() - make_interval(mins => ${minutesAgo}::int) WHERE id = ${id}`;
+        db.$executeRaw`UPDATE shopping_requests SET offer_deadline = (now() AT TIME ZONE 'UTC') - make_interval(mins => ${minutesAgo}::int) WHERE id = ${id}`;
 
       it('shortening the window does not expire a request created under the old one; a later request gets the new one', async () => {
         const service = new AdminShoppingConfigService(configRepo, audit as never);

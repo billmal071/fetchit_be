@@ -99,16 +99,20 @@ export class ShoppingRequestRepository implements IShoppingRequestRepository {
     scope: { customerId: string; requestId?: string },
     now: Date,
   ): Promise<number> {
+    // The columns are TIMESTAMP(3) without a zone and hold UTC wall-clock. A bound JS Date
+    // travels as timestamptz, so comparing or assigning it directly shifts by the session
+    // timezone. Convert it to the UTC wall-clock explicitly.
+    const utcNow = Prisma.sql`(${now.toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
     return this.prisma.$executeRaw`
       UPDATE shopping_requests r
-      SET status = 'EXPIRED', updated_at = ${now}
+      SET status = 'EXPIRED', updated_at = ${utcNow}
       WHERE r.status = 'OPEN'
         AND r.customer_id = ${scope.customerId}
         AND (${scope.requestId ?? null}::text IS NULL OR r.id = ${scope.requestId ?? null})
-        AND r.offer_deadline + make_interval(mins => r.offer_acceptance_window_minutes) < ${now}
+        AND r.offer_deadline + make_interval(mins => r.offer_acceptance_window_minutes) < ${utcNow}
         AND NOT EXISTS (
           SELECT 1 FROM shopping_offers o
-          WHERE o.request_id = r.id AND o.state = 'PENDING' AND o.expires_at > ${now}
+          WHERE o.request_id = r.id AND o.state = 'PENDING' AND o.expires_at > ${utcNow}
         )`;
   }
 
