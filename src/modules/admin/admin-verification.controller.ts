@@ -13,9 +13,9 @@ import { IRequestUser } from '@common/interfaces';
 import type { IMeta, IDocumentWithSignedUrl } from '@common/interfaces';
 import { SUCCESS_MESSAGES } from '@common/constants';
 
-/** The profile version the admin loaded (already validated as an ISO date by the DTO). */
-function parseReviewedAt(value?: string): Date | undefined {
-  return value ? new Date(value) : undefined;
+/** The profile version the admin loaded (required and validated as an ISO date by the DTO). */
+function parseReviewedAt(value: string): Date {
+  return new Date(value);
 }
 
 @ApiTags('Admin - Handyman Verification')
@@ -65,12 +65,12 @@ export class AdminVerificationController {
   async approveHandyman(
     @Param('id') id: string,
     @CurrentUser() user: IRequestUser,
-    @Body() dto?: ApproveHandymanDto,
+    @Body() dto: ApproveHandymanDto,
   ): Promise<{ data: HandymanProfile; message: string }> {
     const data = await this.adminVerificationService.approveHandyman(
       id,
       user.id,
-      parseReviewedAt(dto?.reviewedUpdatedAt),
+      parseReviewedAt(dto.reviewedUpdatedAt),
     );
     return { data, message: SUCCESS_MESSAGES.HANDYMAN_APPROVED };
   }

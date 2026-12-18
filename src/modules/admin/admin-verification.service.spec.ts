@@ -38,6 +38,8 @@ describe('AdminVerificationService', () => {
     createdAt: new Date(),
     updatedAt: new Date(),
   };
+  // The version the admin loaded: matches the profile as read under the lock.
+  const REVIEWED = mockProfile.updatedAt.toISOString();
 
   const mockDocument = {
     id: 'doc-1',
@@ -166,8 +168,13 @@ describe('AdminVerificationService', () => {
 
         const result =
           kind === 'approve'
-            ? await service.approveHandyman(profileId, adminUserId)
-            : await service.rejectHandyman(profileId, adminUserId, { reason: 'unclear' });
+            ? await service.approveHandyman(profileId, adminUserId, mockProfile.updatedAt)
+            : await service.rejectHandyman(
+                profileId,
+                adminUserId,
+                { reason: 'unclear' },
+                mockProfile.updatedAt,
+              );
 
         expect(result).toEqual(written);
         expect(mockProfileRepo.findById).toHaveBeenCalledTimes(3);
@@ -195,7 +202,7 @@ describe('AdminVerificationService', () => {
       mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
 
-      const result = await service.approveHandyman(profileId, adminUserId);
+      const result = await service.approveHandyman(profileId, adminUserId, mockProfile.updatedAt);
 
       expect(result).toEqual(verifiedProfile);
       expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
@@ -232,9 +239,9 @@ describe('AdminVerificationService', () => {
         ],
       ]) {
         mockDocumentRepo.findByProfileId.mockResolvedValue(docs);
-        await expect(service.approveHandyman(profileId, adminUserId)).rejects.toThrow(
-          BadRequestException,
-        );
+        await expect(
+          service.approveHandyman(profileId, adminUserId, mockProfile.updatedAt),
+        ).rejects.toThrow(BadRequestException);
       }
       expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
       expect(mockEventEmitter.emit).not.toHaveBeenCalled();
@@ -246,9 +253,9 @@ describe('AdminVerificationService', () => {
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
       mockProfileRepo.transitionVerificationStatus.mockResolvedValue(false);
 
-      await expect(service.approveHandyman(profileId, adminUserId)).rejects.toThrow(
-        InvalidVerificationTransitionException,
-      );
+      await expect(
+        service.approveHandyman(profileId, adminUserId, mockProfile.updatedAt),
+      ).rejects.toThrow(InvalidVerificationTransitionException);
       expect(mockEventEmitter.emit).not.toHaveBeenCalled();
       expect(mockAuditService.log).not.toHaveBeenCalled();
     });
@@ -260,7 +267,9 @@ describe('AdminVerificationService', () => {
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
       mockAuditService.log.mockRejectedValueOnce(new Error('db unavailable'));
 
-      await expect(service.approveHandyman(profileId, adminUserId)).resolves.toBeDefined();
+      await expect(
+        service.approveHandyman(profileId, adminUserId, mockProfile.updatedAt),
+      ).resolves.toBeDefined();
       expect(mockEventEmitter.emit).toHaveBeenCalledTimes(1);
     });
 
@@ -273,9 +282,9 @@ describe('AdminVerificationService', () => {
         approvedDocs[1],
       ]);
 
-      await expect(service.approveHandyman(profileId, adminUserId)).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(
+        service.approveHandyman(profileId, adminUserId, mockProfile.updatedAt),
+      ).rejects.toThrow(BadRequestException);
       expect(mockDocumentRepo.findByProfileId).toHaveBeenCalledWith(profileId, mockTx);
       expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
       expect(mockEventEmitter.emit).not.toHaveBeenCalled();
@@ -316,9 +325,9 @@ describe('AdminVerificationService', () => {
     it('should throw ResourceNotFoundException when profile not found', async () => {
       mockProfileRepo.findById.mockResolvedValue(null);
 
-      await expect(service.approveHandyman('nonexistent', adminUserId)).rejects.toThrow(
-        ResourceNotFoundException,
-      );
+      await expect(
+        service.approveHandyman('nonexistent', adminUserId, mockProfile.updatedAt),
+      ).rejects.toThrow(ResourceNotFoundException);
     });
 
     it('should throw InvalidVerificationTransitionException on invalid status', async () => {
@@ -328,9 +337,9 @@ describe('AdminVerificationService', () => {
       };
       mockProfileRepo.findById.mockResolvedValue(unverifiedProfile);
 
-      await expect(service.approveHandyman(profileId, adminUserId)).rejects.toThrow(
-        InvalidVerificationTransitionException,
-      );
+      await expect(
+        service.approveHandyman(profileId, adminUserId, mockProfile.updatedAt),
+      ).rejects.toThrow(InvalidVerificationTransitionException);
     });
 
     it('should throw when profile is already VERIFIED', async () => {
@@ -340,9 +349,9 @@ describe('AdminVerificationService', () => {
       };
       mockProfileRepo.findById.mockResolvedValue(verifiedProfile);
 
-      await expect(service.approveHandyman(profileId, adminUserId)).rejects.toThrow(
-        InvalidVerificationTransitionException,
-      );
+      await expect(
+        service.approveHandyman(profileId, adminUserId, mockProfile.updatedAt),
+      ).rejects.toThrow(InvalidVerificationTransitionException);
     });
   });
 
@@ -361,7 +370,12 @@ describe('AdminVerificationService', () => {
       mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
 
-      const result = await service.rejectHandyman(profileId, adminUserId, dto);
+      const result = await service.rejectHandyman(
+        profileId,
+        adminUserId,
+        dto,
+        mockProfile.updatedAt,
+      );
 
       expect(result).toEqual(rejectedProfile);
       expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
@@ -405,7 +419,12 @@ describe('AdminVerificationService', () => {
       mockProfileRepo.findById.mockResolvedValue(null);
 
       await expect(
-        service.rejectHandyman('nonexistent', adminUserId, { reason: 'test' }),
+        service.rejectHandyman(
+          'nonexistent',
+          adminUserId,
+          { reason: 'test' },
+          mockProfile.updatedAt,
+        ),
       ).rejects.toThrow(ResourceNotFoundException);
     });
 
@@ -417,7 +436,7 @@ describe('AdminVerificationService', () => {
       mockProfileRepo.findById.mockResolvedValue(profileComplete);
 
       await expect(
-        service.rejectHandyman(profileId, adminUserId, { reason: 'test' }),
+        service.rejectHandyman(profileId, adminUserId, { reason: 'test' }, mockProfile.updatedAt),
       ).rejects.toThrow(InvalidVerificationTransitionException);
     });
 
@@ -427,7 +446,7 @@ describe('AdminVerificationService', () => {
       mockProfileRepo.transitionVerificationStatus.mockResolvedValue(false);
 
       await expect(
-        service.rejectHandyman(profileId, adminUserId, { reason: 'test' }),
+        service.rejectHandyman(profileId, adminUserId, { reason: 'test' }, mockProfile.updatedAt),
       ).rejects.toThrow(InvalidVerificationTransitionException);
       expect(mockEventEmitter.emit).not.toHaveBeenCalled();
     });
@@ -440,7 +459,7 @@ describe('AdminVerificationService', () => {
       mockProfileRepo.findById.mockResolvedValue(rejectedProfile);
 
       await expect(
-        service.rejectHandyman(profileId, adminUserId, { reason: 'test' }),
+        service.rejectHandyman(profileId, adminUserId, { reason: 'test' }, mockProfile.updatedAt),
       ).rejects.toThrow(InvalidVerificationTransitionException);
     });
   });
@@ -466,7 +485,7 @@ describe('AdminVerificationService', () => {
     });
 
     it('should update document status to APPROVED', async () => {
-      const dto = { status: 'APPROVED' as const };
+      const dto = { status: 'APPROVED' as const, reviewedUpdatedAt: REVIEWED };
       const updatedDoc = { ...mockDocument, status: 'APPROVED', reviewedAt: new Date() };
 
       mockDocumentRepo.findById.mockResolvedValue(mockDocument);
@@ -498,7 +517,7 @@ describe('AdminVerificationService', () => {
     });
 
     it('still returns the signed document when the access-audit insert fails', async () => {
-      const dto = { status: 'APPROVED' as const };
+      const dto = { status: 'APPROVED' as const, reviewedUpdatedAt: REVIEWED };
       const updatedDoc = { ...mockDocument, status: 'APPROVED', reviewedAt: new Date() };
 
       mockDocumentRepo.findById.mockResolvedValue(mockDocument);
@@ -515,7 +534,11 @@ describe('AdminVerificationService', () => {
     });
 
     it('should update document status to REJECTED with reason', async () => {
-      const dto = { status: 'REJECTED' as const, rejectionReason: 'Blurry image' };
+      const dto = {
+        status: 'REJECTED' as const,
+        rejectionReason: 'Blurry image',
+        reviewedUpdatedAt: REVIEWED,
+      };
       const updatedDoc = {
         ...mockDocument,
         status: 'REJECTED',
@@ -543,7 +566,11 @@ describe('AdminVerificationService', () => {
     });
 
     describe('rejecting a required document while the profile is under review', () => {
-      const dto = { status: 'REJECTED' as const, rejectionReason: 'Unreadable' };
+      const dto = {
+        status: 'REJECTED' as const,
+        rejectionReason: 'Unreadable',
+        reviewedUpdatedAt: REVIEWED,
+      };
       const rejectedDoc = (type: string) => ({
         ...mockDocument,
         type,
@@ -663,7 +690,10 @@ describe('AdminVerificationService', () => {
         mockDocumentRepo.findById.mockResolvedValue(mockDocument);
         mockDocumentRepo.update.mockResolvedValue({ ...mockDocument, status: 'APPROVED' });
 
-        await service.reviewDocument(profileId, 'doc-1', adminUserId, { status: 'APPROVED' });
+        await service.reviewDocument(profileId, 'doc-1', adminUserId, {
+          status: 'APPROVED',
+          reviewedUpdatedAt: REVIEWED,
+        });
 
         expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
       });
@@ -675,6 +705,7 @@ describe('AdminVerificationService', () => {
       await expect(
         service.reviewDocument(profileId, 'nonexistent', adminUserId, {
           status: 'APPROVED' as const,
+          reviewedUpdatedAt: REVIEWED,
         }),
       ).rejects.toThrow(ResourceNotFoundException);
     });
@@ -684,7 +715,10 @@ describe('AdminVerificationService', () => {
       mockDocumentRepo.findById.mockResolvedValue(wrongProfileDoc);
 
       await expect(
-        service.reviewDocument(profileId, 'doc-1', adminUserId, { status: 'APPROVED' as const }),
+        service.reviewDocument(profileId, 'doc-1', adminUserId, {
+          status: 'APPROVED' as const,
+          reviewedUpdatedAt: REVIEWED,
+        }),
       ).rejects.toThrow(ResourceNotFoundException);
     });
   });

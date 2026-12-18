@@ -1,9 +1,4 @@
-import {
-  buildPrismaClientConfig,
-  isNeonUrl,
-  PrismaService,
-  PROFILE_LOCK_DEADLINE_MS,
-} from './prisma.service';
+import { buildPrismaClientConfig, isNeonUrl, PrismaService } from './prisma.service';
 
 /**
  * The deploy box has no outbound TCP 5432, so the Neon WebSocket adapter is
@@ -35,10 +30,13 @@ describe('buildPrismaClientConfig', () => {
     expect(buildPrismaClientConfig('not-a-url').adapter).toBeNull();
   });
 
-  it('configures client-side query and connect timeouts on the Neon pool', () => {
+  it('configures a connect timeout but no pool-wide client-side query timeout on the Neon pool', () => {
     const { adapter } = buildPrismaClientConfig(neonUrl);
     const pool = (adapter as unknown as { client: { options: Record<string, unknown> } }).client;
-    expect(pool.options).toMatchObject({ query_timeout: 9_000, connectionTimeoutMillis: 10_000 });
+    expect(pool.options).toMatchObject({ connectionTimeoutMillis: 10_000 });
+    // A client-side query_timeout rejects without cancelling the server
+    // statement, so a slow write could commit after reporting failure.
+    expect(pool.options).not.toHaveProperty('query_timeout');
   });
 
   it('always configures log definitions', () => {
@@ -110,13 +108,12 @@ describe('PrismaService.withProfileLock', () => {
     ).rejects.toThrow('boom');
   });
 
-  it('rejects at the hard deadline when the transaction never settles, and never runs the callback late', async () => {
+  it('settles with the real outcome and never races the transaction against a timer', async () => {
     jest.useFakeTimers();
     try {
       let release: (() => void) | undefined;
       const tx = {
         $executeRawUnsafe: jest.fn(async () => 0),
-        // Simulates a stalled socket: the lock query never answers until released.
         $queryRaw: jest.fn(() => new Promise<unknown[]>((r) => (release = () => r([])))),
       };
       const service = Object.create(PrismaService.prototype) as PrismaService;
@@ -125,30 +122,16 @@ describe('PrismaService.withProfileLock', () => {
       });
       const cb = jest.fn(async () => 'x');
 
-      const result = service.withProfileLock('p-1', cb);
-      const assertion = expect(result).rejects.toThrow(/deadline of 11000ms exceeded/);
-      await jest.advanceTimersByTimeAsync(PROFILE_LOCK_DEADLINE_MS);
-      await assertion;
-
-      // The query finally answers after the caller was told it failed.
-      release?.();
-      await jest.advanceTimersByTimeAsync(0);
-      expect(cb).not.toHaveBeenCalled();
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('clears the deadline timer on success', async () => {
-    jest.useFakeTimers();
-    try {
-      const service = Object.create(PrismaService.prototype) as PrismaService;
-      Object.assign(service, {
-        $transaction: (fn: (t: unknown) => Promise<unknown>) =>
-          fn({ $executeRawUnsafe: jest.fn(), $queryRaw: jest.fn() }),
-      });
-      await expect(service.withProfileLock('p-1', async () => 'ok')).resolves.toBe('ok');
+      let settled = false;
+      const result = service.withProfileLock('p-1', cb).finally(() => (settled = true));
+      // No caller-side deadline: a slow transaction is not rejected by a timer.
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(settled).toBe(false);
       expect(jest.getTimerCount()).toBe(0);
+
+      release?.();
+      await expect(result).resolves.toBe('x');
+      expect(cb).toHaveBeenCalledTimes(1);
     } finally {
       jest.useRealTimers();
     }

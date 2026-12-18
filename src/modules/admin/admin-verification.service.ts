@@ -113,7 +113,7 @@ export class AdminVerificationService {
   async approveHandyman(
     profileId: string,
     adminUserId: string,
-    reviewedUpdatedAt?: Date,
+    reviewedUpdatedAt: Date,
   ): Promise<HandymanProfile> {
     const profile = await this.findPendingProfile(profileId, VerificationStatus.VERIFIED);
     const user = await this.loadUser(profile.userId);
@@ -168,8 +168,8 @@ export class AdminVerificationService {
   async rejectHandyman(
     profileId: string,
     adminUserId: string,
-    dto: RejectHandymanDto,
-    reviewedUpdatedAt?: Date,
+    dto: Pick<RejectHandymanDto, 'reason'>,
+    reviewedUpdatedAt: Date,
   ): Promise<HandymanProfile> {
     const profile = await this.findPendingProfile(profileId, VerificationStatus.REJECTED);
     const user = await this.loadUser(profile.userId);
@@ -227,7 +227,7 @@ export class AdminVerificationService {
     tx: Prisma.TransactionClient,
     profileId: string,
     to: VerificationStatus,
-    reviewedUpdatedAt?: Date,
+    reviewedUpdatedAt: Date,
   ): Promise<HandymanProfile> {
     const profile = await this.profileRepo.findById(profileId, tx);
     if (!profile) {
@@ -236,7 +236,7 @@ export class AdminVerificationService {
     if (profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
       throw new InvalidVerificationTransitionException(profile.verificationStatus, to);
     }
-    if (reviewedUpdatedAt && reviewedUpdatedAt.getTime() !== profile.updatedAt.getTime()) {
+    if (reviewedUpdatedAt.getTime() !== profile.updatedAt.getTime()) {
       throw new StaleVerificationSubmissionException();
     }
     return profile;
@@ -326,7 +326,7 @@ export class AdminVerificationService {
     adminUserId: string,
     dto: ReviewDocumentDto,
   ): Promise<IDocumentWithSignedUrl> {
-    const reviewedUpdatedAt = dto.reviewedUpdatedAt ? new Date(dto.reviewedUpdatedAt) : undefined;
+    const reviewedUpdatedAt = new Date(dto.reviewedUpdatedAt);
 
     // The document update and, for a rejected required document, the profile's
     // move to REJECTED commit atomically under the per-profile lock. So a failed
@@ -353,7 +353,7 @@ export class AdminVerificationService {
           VerificationStatus.DOCUMENTS_SUBMITTED,
         );
       }
-      if (reviewedUpdatedAt && reviewedUpdatedAt.getTime() !== profile.updatedAt.getTime()) {
+      if (reviewedUpdatedAt.getTime() !== profile.updatedAt.getTime()) {
         throw new StaleVerificationSubmissionException();
       }
 

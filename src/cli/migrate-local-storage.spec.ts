@@ -133,6 +133,33 @@ describe('migrateLocalStorage', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it('does not resurrect a deleted handyman document, but copies a referenced one', async () => {
+    put('handyman-documents/p1/government_id/kept.png', PNG);
+    put('handyman-documents/p1/government_id/deleted.png', PNG);
+    put('avatars/a.png', PNG);
+    const { result, buckets } = run({
+      isDocumentReferenced: async (key) => key.endsWith('kept.png'),
+    });
+    const r = await result;
+    expect(r.unreferenced).toEqual(['handyman-documents/p1/government_id/deleted.png']);
+    expect(r.copied).toEqual(['avatars/a.png', 'handyman-documents/p1/government_id/kept.png']);
+    expect(
+      buckets.get(PRIVATE)?.has('handyman-documents/p1/government_id/deleted.png'),
+    ).toBeFalsy();
+  });
+
+  it('fails safe (does not copy) when the document lookup errors', async () => {
+    put('handyman-documents/p1/selfie/x.png', PNG);
+    const { result, buckets } = run({
+      isDocumentReferenced: async () => {
+        throw new Error('db down');
+      },
+    });
+    const r = await result;
+    expect(r.failed).toEqual([{ key: 'handyman-documents/p1/selfie/x.png', error: 'db down' }]);
+    expect(buckets.size).toBe(0);
+  });
+
   it('copies each key to the bucket the provider routes it to, with a sniffed content type', async () => {
     put('avatars/u1/a.png', PNG);
     put('handyman-documents/p1/government_id/d.pdf', PDF);
