@@ -18,7 +18,11 @@ export class PrismaExceptionFilter extends BaseExceptionFilter implements Except
     let message: string;
     let error: string;
 
-    this.logger.error(`Prisma Error Code: ${exception.code}`, exception.stack);
+    // Column names (P2002 meta.target) and meta.cause stay in the log only.
+    this.logger.error(
+      `Prisma Error Code: ${exception.code} meta=${JSON.stringify(exception.meta ?? {})}`,
+      exception.stack,
+    );
 
     switch (exception.code) {
       // P2000: The value provided for the column is too long
@@ -30,15 +34,14 @@ export class PrismaExceptionFilter extends BaseExceptionFilter implements Except
       }
       // P2002: Unique constraint failed
       case 'P2002': {
-        const fields = (exception.meta?.target as string[] | string) || 'unknown fields';
         statusCode = HttpStatus.CONFLICT;
-        message = `A record with this identifier already exists: ${Array.isArray(fields) ? fields.join(', ') : String(fields)}.`;
+        message = 'A record with this identifier already exists.';
         error = 'Conflict';
         break;
       }
       // P2025: An operation failed because it depends on one or more records that were required but not found
       case 'P2025': {
-        message = (exception.meta?.cause as string) || 'Resource not found.';
+        message = 'Resource not found.';
         statusCode = HttpStatus.NOT_FOUND;
         error = 'Not Found';
         break;

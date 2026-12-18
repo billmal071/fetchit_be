@@ -20,6 +20,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = 'Internal server error';
+    let logMessage: string | undefined;
     let code: string | undefined;
     let details: IValidationError[] | Record<string, unknown> | undefined;
 
@@ -47,8 +48,9 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         }
       }
     } else if (exception instanceof Error) {
-      message = exception.message;
-      this.logger.error(`Unhandled exception: ${exception.message}`, exception.stack);
+      // Clients get the generic message (Prisma validation errors name models
+      // and fields); the real message is logged once below with the stack.
+      logMessage = exception.message;
     }
 
     const errorResponse: IErrorResponse = {
@@ -64,7 +66,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
     if (status >= 500) {
       this.logger.error(
-        `[${request.method}] ${request.url} - ${status} - ${message}`,
+        `[${request.method}] ${request.url} - ${status} - ${logMessage ?? message}`,
         exception instanceof Error ? exception.stack : undefined,
       );
     } else {

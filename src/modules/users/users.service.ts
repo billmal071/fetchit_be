@@ -12,9 +12,19 @@ import {
 } from '@/common/exceptions';
 import { hashPassword } from '@/common/utils';
 import { PaginationDto } from '@/common/dto';
-import { createPaginationMeta } from '@/common/utils';
+import { createPaginationMeta, resolveSortField } from '@/common/utils';
 import { IPaginatedResult } from '@/common/interfaces';
 import { IUserRepository, USER_REPOSITORY } from '@/database/repositories';
+
+const SORTABLE_FIELDS = [
+  'createdAt',
+  'updatedAt',
+  'username',
+  'email',
+  'role',
+  'status',
+  'lastLoginAt',
+] as const;
 
 @Injectable()
 export class UsersService {
@@ -92,7 +102,14 @@ export class UsersService {
       this.userRepository.findAll({
         skip,
         take: limit,
-        orderBy: { [sortBy]: sortOrder.toLowerCase() as 'asc' | 'desc' },
+        orderBy: [
+          {
+            [resolveSortField(sortBy, SORTABLE_FIELDS, 'createdAt')]: sortOrder.toLowerCase() as
+              | 'asc'
+              | 'desc',
+          },
+          { id: 'asc' },
+        ],
       }),
       this.userRepository.count(),
     ]);
