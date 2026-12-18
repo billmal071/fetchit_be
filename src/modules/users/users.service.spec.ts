@@ -31,6 +31,7 @@ const mockUser: User = {
   createdAt: new Date(),
   updatedAt: new Date(),
   deletedAt: null,
+  tokensValidAfter: null,
 };
 
 describe('UsersService', () => {

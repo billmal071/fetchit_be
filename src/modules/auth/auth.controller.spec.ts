@@ -127,6 +127,13 @@ describe('AuthController', () => {
     expect(res.redirect).toHaveBeenCalledWith('http://redirect.url');
   });
 
+  it('googleAuthCallback should redirect to error URL when the guard left no user', async () => {
+    const res = { redirect: jest.fn() } as Partial<Response> as Response;
+    await controller.googleAuthCallback(undefined as never, res);
+    expect(oauthService.handleGoogleLogin).not.toHaveBeenCalled();
+    expect(res.redirect).toHaveBeenCalledWith('http://error.url');
+  });
+
   it('googleAuthCallback should redirect to error URL on failure', async () => {
     oauthService.handleGoogleLogin.mockRejectedValue(new Error('OAuth failed'));
     const res = { redirect: jest.fn() } as Partial<Response> as Response;
