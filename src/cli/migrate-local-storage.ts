@@ -60,6 +60,8 @@ const FALLBACK_CONTENT_TYPE = 'application/octet-stream';
 export interface IMigrationTarget {
   bucketFor(key: string): string;
   upload(input: IStorageUploadInput): Promise<IStoredObject>;
+  /** Removes an object; used to undo an upload whose document was deleted mid-copy. */
+  delete(key: string): Promise<void>;
   getUrl(key: string): string;
 }
 
@@ -238,9 +240,10 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
     }
 
     try {
+      const isDocument = key.startsWith(`${HANDYMAN_DOCUMENT_PREFIX}/`);
       if (
         options.isDocumentReferenced &&
-        key.startsWith(`${HANDYMAN_DOCUMENT_PREFIX}/`) &&
+        isDocument &&
         !(await options.isDocumentReferenced(key))
       ) {
         result.unreferenced.push(key);
@@ -276,6 +279,20 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
 
       if (!dryRun) {
         await target.upload({ key, body, contentType });
+        // The row can be deleted (and the app's own storage delete run) between
+        // the lookup above and this upload, which would put the object back.
+        // Deletion commits the row before touching storage, so a re-check after
+        // the upload sees it: if the row is gone, take the object out again.
+        if (
+          options.isDocumentReferenced &&
+          isDocument &&
+          !(await options.isDocumentReferenced(key))
+        ) {
+          await target.delete(key);
+          result.unreferenced.push(key);
+          log(`  [undo]  ${bucket}/${key} — document deleted during the copy; object removed`);
+          continue;
+        }
       }
       result.copied.push(key);
       inTarget.push(key);

@@ -46,6 +46,9 @@ describe('migrateLocalStorage', () => {
       uploads,
       bucketFor,
       getUrl: (key) => `https://neon.example/${bucketFor(key)}/${key}`,
+      delete: async (key): Promise<void> => {
+        buckets.get(bucketFor(key))?.delete(key);
+      },
       upload: async (input): Promise<IStoredObject> => {
         uploads.push(input);
         const bucket = bucketFor(input.key);
@@ -146,6 +149,20 @@ describe('migrateLocalStorage', () => {
     expect(
       buckets.get(PRIVATE)?.has('handyman-documents/p1/government_id/deleted.png'),
     ).toBeFalsy();
+  });
+
+  it('removes the object again when the document is deleted between lookup and upload', async () => {
+    const key = 'handyman-documents/p1/selfie/raced.png';
+    put(key, PNG);
+    let lookups = 0;
+    const { result, buckets } = run({
+      // Referenced at the first lookup, deleted by the time of the re-check.
+      isDocumentReferenced: async () => ++lookups === 1,
+    });
+    const r = await result;
+    expect(r.unreferenced).toEqual([key]);
+    expect(r.copied).toEqual([]);
+    expect(buckets.get(PRIVATE)?.has(key)).toBeFalsy();
   });
 
   it('fails safe (does not copy) when the document lookup errors', async () => {

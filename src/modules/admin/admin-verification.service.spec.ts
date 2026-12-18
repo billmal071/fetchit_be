@@ -273,6 +273,20 @@ describe('AdminVerificationService', () => {
       expect(mockEventEmitter.emit).toHaveBeenCalledTimes(1);
     });
 
+    it('approves a resubmission: an old rejected SELFIE beside an approved replacement does not block', async () => {
+      mockProfileRepo.findById.mockResolvedValue(mockProfile);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+      mockDocumentRepo.findByProfileId.mockResolvedValue([
+        ...approvedDocs,
+        { ...approvedDocs[0], id: 'old-selfie', type: 'SELFIE', status: 'REJECTED' },
+      ]);
+      mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+
+      await expect(
+        service.approveHandyman(profileId, adminUserId, mockProfile.updatedAt),
+      ).resolves.toBeDefined();
+    });
+
     it('re-validates under the lock: a document rejected after the first read blocks approval', async () => {
       mockProfileRepo.findById.mockResolvedValue(mockProfile);
       mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
@@ -490,6 +504,7 @@ describe('AdminVerificationService', () => {
 
       mockDocumentRepo.findById.mockResolvedValue(mockDocument);
       mockDocumentRepo.update.mockResolvedValue(updatedDoc);
+      mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
 
       const result = await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
 
@@ -548,6 +563,7 @@ describe('AdminVerificationService', () => {
 
       mockDocumentRepo.findById.mockResolvedValue(mockDocument);
       mockDocumentRepo.update.mockResolvedValue(updatedDoc);
+      mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
 
       const result = await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
 
@@ -675,14 +691,15 @@ describe('AdminVerificationService', () => {
         expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
       });
 
-      it('does not notify twice when another admin already decided', async () => {
+      it('fails (so the document update rolls back) when the profile transition does not apply', async () => {
         mockDocumentRepo.findById.mockResolvedValue(mockDocument);
         mockDocumentRepo.update.mockResolvedValue(rejectedDoc('SELFIE'));
         mockProfileRepo.findById.mockResolvedValue(mockProfile);
         mockProfileRepo.transitionVerificationStatus.mockResolvedValue(false);
 
-        await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
-
+        await expect(service.reviewDocument(profileId, 'doc-1', adminUserId, dto)).rejects.toThrow(
+          StaleVerificationSubmissionException,
+        );
         expect(mockEventEmitter.emit).not.toHaveBeenCalled();
       });
 

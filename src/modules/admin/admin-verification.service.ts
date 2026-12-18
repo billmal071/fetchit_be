@@ -389,9 +389,12 @@ export class AdminVerificationService {
           profile.updatedAt,
           tx,
         );
-        if (moved) {
-          rejection = { userId: profile.userId, reason };
+        if (!moved) {
+          // Throwing rolls back the document update above: a rejected required
+          // document must never be committed without the profile transition.
+          throw new StaleVerificationSubmissionException();
         }
+        rejection = { userId: profile.userId, reason };
       }
       return { updated, rejection };
     });
