@@ -1,5 +1,6 @@
 import { IsString, IsNotEmpty } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { IsReviewedUpdatedAt, REVIEWED_UPDATED_AT_DESCRIPTION } from './approve-handyman.dto';
 
 export class RejectHandymanDto {
   @ApiProperty({
@@ -9,4 +10,11 @@ export class RejectHandymanDto {
   @IsString()
   @IsNotEmpty()
   reason: string;
+
+  @ApiProperty({
+    description: REVIEWED_UPDATED_AT_DESCRIPTION,
+    example: '2026-01-15T10:30:00.000Z',
+  })
+  @IsReviewedUpdatedAt()
+  reviewedUpdatedAt: string;
 }

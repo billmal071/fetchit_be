@@ -130,7 +130,8 @@ export class HandymanController {
     description:
       'Step 2 of verification: upload the document itself as multipart/form-data and record it in one call. ' +
       'Accepts PDF, JPEG, PNG and WebP, up to the size configured by STORAGE_MAX_FILE_SIZE ' +
-      '(default 5 MB). The declared filename and content type are ignored — the ' +
+      '(default 5 MB). Only allowed while the profile is UNVERIFIED, PROFILE_COMPLETE or REJECTED; ' +
+      '403 while documents are under review or once VERIFIED. The declared filename and content type are ignored — the ' +
       'type is determined from the file bytes and the storage key is generated server-side.',
   })
   @ApiBody({ type: UploadDocumentFileDto })
@@ -162,7 +163,9 @@ export class HandymanController {
   @Delete('documents/:id')
   @ApiOperation({
     summary: 'Delete a document',
-    description: 'Delete a pending document. Cannot delete while documents are under review.',
+    description:
+      'Delete a document. Only allowed while the profile is UNVERIFIED, PROFILE_COMPLETE or REJECTED: ' +
+      '403 while documents are under review (DOCUMENTS_SUBMITTED) or once VERIFIED. 404 for an unknown document.',
   })
   @ApiParam({ name: 'id', description: 'Document UUID' })
   @ApiErrorResponses()
@@ -178,7 +181,7 @@ export class HandymanController {
   @ApiOperation({
     summary: 'Submit documents for verification review',
     description:
-      'Step 3 of verification: submit uploaded documents for admin review. Requires at least one document uploaded. Transitions status from PROFILE_COMPLETE or REJECTED to DOCUMENTS_SUBMITTED. No request body needed.',
+      'Step 3 of verification: submit uploaded documents for admin review. Requires a GOVERNMENT_ID and a SELFIE on file that have not been rejected (400 otherwise); rejected documents must be replaced first. Transitions status from PROFILE_COMPLETE or REJECTED to DOCUMENTS_SUBMITTED. No request body needed.',
   })
   @ApiSuccessResponse(HandymanProfileResponseDto)
   @ApiErrorResponses()
