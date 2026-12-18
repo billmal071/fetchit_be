@@ -1,4 +1,9 @@
-import { buildPrismaClientConfig, isNeonUrl, PrismaService } from './prisma.service';
+import {
+  buildPrismaClientConfig,
+  isNeonUrl,
+  PrismaService,
+  PROFILE_LOCK_DEADLINE_MS,
+} from './prisma.service';
 
 /**
  * The deploy box has no outbound TCP 5432, so the Neon WebSocket adapter is
@@ -28,6 +33,12 @@ describe('buildPrismaClientConfig', () => {
   it('falls back to the TCP driver when DATABASE_URL is missing or unparseable', () => {
     expect(buildPrismaClientConfig('').adapter).toBeNull();
     expect(buildPrismaClientConfig('not-a-url').adapter).toBeNull();
+  });
+
+  it('configures client-side query and connect timeouts on the Neon pool', () => {
+    const { adapter } = buildPrismaClientConfig(neonUrl);
+    const pool = (adapter as unknown as { client: { options: Record<string, unknown> } }).client;
+    expect(pool.options).toMatchObject({ query_timeout: 9_000, connectionTimeoutMillis: 10_000 });
   });
 
   it('always configures log definitions', () => {
@@ -78,9 +89,10 @@ describe('PrismaService.withProfileLock', () => {
     expect(order[0]).toContain('lock_timeout');
     // Server-side cap on a running statement, below the 10s transaction timeout.
     expect(order[1]).toContain('statement_timeout');
-    expect(order[2]).toMatch(/FOR NO KEY UPDATE.*:p-1$/);
-    expect(order[2]).toContain('handyman_profiles');
-    expect(order[3]).toBe('fn');
+    expect(order[2]).toContain("idle_in_transaction_session_timeout = '10s'");
+    expect(order[3]).toMatch(/FOR NO KEY UPDATE.*:p-1$/);
+    expect(order[3]).toContain('handyman_profiles');
+    expect(order[4]).toBe('fn');
     // Short transaction: bounded wait and runtime.
     expect($transaction.mock.calls[0][1]).toEqual({ maxWait: 5_000, timeout: 10_000 });
   });
@@ -96,5 +108,49 @@ describe('PrismaService.withProfileLock', () => {
         throw new Error('boom');
       }),
     ).rejects.toThrow('boom');
+  });
+
+  it('rejects at the hard deadline when the transaction never settles, and never runs the callback late', async () => {
+    jest.useFakeTimers();
+    try {
+      let release: (() => void) | undefined;
+      const tx = {
+        $executeRawUnsafe: jest.fn(async () => 0),
+        // Simulates a stalled socket: the lock query never answers until released.
+        $queryRaw: jest.fn(() => new Promise<unknown[]>((r) => (release = () => r([])))),
+      };
+      const service = Object.create(PrismaService.prototype) as PrismaService;
+      Object.assign(service, {
+        $transaction: (fn: (t: unknown) => Promise<unknown>) => fn(tx),
+      });
+      const cb = jest.fn(async () => 'x');
+
+      const result = service.withProfileLock('p-1', cb);
+      const assertion = expect(result).rejects.toThrow(/deadline of 11000ms exceeded/);
+      await jest.advanceTimersByTimeAsync(PROFILE_LOCK_DEADLINE_MS);
+      await assertion;
+
+      // The query finally answers after the caller was told it failed.
+      release?.();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(cb).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('clears the deadline timer on success', async () => {
+    jest.useFakeTimers();
+    try {
+      const service = Object.create(PrismaService.prototype) as PrismaService;
+      Object.assign(service, {
+        $transaction: (fn: (t: unknown) => Promise<unknown>) =>
+          fn({ $executeRawUnsafe: jest.fn(), $queryRaw: jest.fn() }),
+      });
+      await expect(service.withProfileLock('p-1', async () => 'ok')).resolves.toBe('ok');
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

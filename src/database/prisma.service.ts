@@ -6,6 +6,13 @@ import ws from 'ws';
 
 const CONNECT_TIMEOUT_MS = 10_000;
 const BOOT_PING_TIMEOUT_MS = 15_000;
+// Client-side per-query cap, just above the server's 8s statement_timeout so the
+// server's own cancel normally wins; it only fires when no reply arrives at all.
+const QUERY_TIMEOUT_MS = 9_000;
+// Hard caller-side deadline for a whole profile-lock transaction, just above
+// Prisma's own 10s transaction timeout.
+export const PROFILE_LOCK_DEADLINE_MS = 11_000;
+const profileLockLogger = new Logger('ProfileLock');
 
 function logDefinitions(): Prisma.LogDefinition[] {
   return process.env.NODE_ENV === 'production'
@@ -73,7 +80,16 @@ export function buildPrismaClientConfig(
   // listens on the port, and PM2 reports the app "online" indefinitely
   // because the process never exits.
   const adapter = new PrismaNeon(
-    new Pool({ connectionString, connectionTimeoutMillis: CONNECT_TIMEOUT_MS }),
+    new Pool({
+      connectionString,
+      connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+      // Client-side: rejects a query that gets no reply at all (stalled socket),
+      // which server-side timeouts cannot signal. Deliberately NOT a startup
+      // parameter (idle_in_transaction_session_timeout etc.): Neon's pooled
+      // endpoint (PgBouncer) rejects unsupported startup parameters, so those
+      // are set per-transaction with SET LOCAL instead.
+      query_timeout: QUERY_TIMEOUT_MS,
+    }),
   );
 
   return { options: { adapter, log }, adapter };
@@ -150,7 +166,19 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     profileId: string,
     fn: (tx: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
-    return this.$transaction(
+    let timer: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        profileLockLogger.error(
+          `Profile lock for ${profileId} exceeded ${PROFILE_LOCK_DEADLINE_MS}ms; abandoning the transaction`,
+        );
+        reject(new Error(`Profile lock deadline of ${PROFILE_LOCK_DEADLINE_MS}ms exceeded`));
+      }, PROFILE_LOCK_DEADLINE_MS);
+    });
+
+    const run = this.$transaction(
       async (tx) => {
         // Bound the wait so a stalled lock holder cannot pin pooled connections
         // indefinitely. FOR NO KEY UPDATE serialises KYC paths just as well but
@@ -161,11 +189,29 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         // errors out, the transaction rolls back and the row lock and pooled
         // connection are released (below the 10s transaction timeout).
         await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '8s'`);
+        // If the client vanishes mid-transaction (dead socket), Postgres itself
+        // terminates the session after this idle period and releases the lock.
+        await tx.$executeRawUnsafe(`SET LOCAL idle_in_transaction_session_timeout = '10s'`);
         await tx.$queryRaw`SELECT id FROM handyman_profiles WHERE id = ${profileId} FOR NO KEY UPDATE`;
+        if (timedOut) {
+          // Deadline already fired and the caller has been told it failed: do not
+          // start the callback's work.
+          throw new Error('Profile lock abandoned after deadline');
+        }
         return fn(tx);
       },
       { maxWait: 5_000, timeout: 10_000 },
     );
+    // The losing branch must never surface as an unhandled rejection.
+    run.catch(() => undefined);
+
+    try {
+      return await Promise.race([run, deadline]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   async onModuleDestroy(): Promise<void> {
