@@ -69,6 +69,29 @@ describe('EventsGateway', () => {
     expect(client.disconnect).not.toHaveBeenCalled();
   });
 
+  it('joins when the token iat is at/after tokensValidAfter (iat must be passed through)', async () => {
+    const cutoffSec = 1_700_000_000;
+    jwtService.verifyAsync.mockResolvedValue({
+      sub: 'user-1',
+      email: 'a@b.com',
+      iat: cutoffSec,
+    });
+    usersService.findById.mockResolvedValue({
+      id: 'user-1',
+      status: 'ACTIVE',
+      emailVerified: true,
+      tokensValidAfter: new Date(cutoffSec * 1000),
+    });
+    const client = makeClient({
+      handshake: { headers: { authorization: 'Bearer tok' }, auth: {} },
+    });
+
+    await gateway.handleConnection(client as never);
+
+    expect(client.join).toHaveBeenCalledWith('user:user-1');
+    expect(client.disconnect).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['suspended', { status: 'SUSPENDED', emailVerified: true, tokensValidAfter: null }],
     ['unverified', { status: 'PENDING', emailVerified: false, tokensValidAfter: null }],

@@ -59,6 +59,15 @@ describe('JwtStrategy', () => {
     ).resolves.toEqual(expect.objectContaining({ id: 'user-1' }));
   });
 
+  it('rejects a token with no iat once a cutoff is set (fail closed)', async () => {
+    usersService.findById.mockResolvedValue({
+      ...baseUser,
+      tokensValidAfter: new Date('2026-12-10T12:00:10Z'),
+    });
+
+    await expect(strategy.validate(payload)).rejects.toThrow('Token is no longer valid');
+  });
+
   it('throws "User not found" when the user does not exist', async () => {
     usersService.findById.mockResolvedValue(null);
 
