@@ -151,6 +151,40 @@ describe('migrateLocalStorage', () => {
     ).toBeFalsy();
   });
 
+  it('removes a leftover remote object of a deleted document, but not in a dry run', async () => {
+    const key = 'handyman-documents/p1/selfie/orphan.png';
+    put(key, PNG);
+    const seed = (): Map<string, Map<string, Buffer>> =>
+      new Map([[PRIVATE, new Map([[key, PNG]])]]);
+
+    const live = run({ isDocumentReferenced: async () => false, buckets: seed() });
+    expect((await live.result).unreferenced).toEqual([key]);
+    expect(live.buckets.get(PRIVATE)?.has(key)).toBe(false);
+
+    const dry = run({ isDocumentReferenced: async () => false, dryRun: true, buckets: seed() });
+    expect((await dry.result).unreferenced).toEqual([key]);
+    expect(dry.buckets.get(PRIVATE)?.has(key)).toBe(true);
+  });
+
+  it('reports a failed orphan delete as failed without aborting the run', async () => {
+    put('handyman-documents/p1/selfie/orphan.png', PNG);
+    put('avatars/a.png', PNG);
+    const buckets: Buckets = new Map();
+    const target = makeTarget(buckets);
+    target.delete = async (): Promise<void> => {
+      throw new Error('storage down');
+    };
+    const r = await run({
+      buckets,
+      target,
+      isDocumentReferenced: async () => false,
+    }).result;
+    expect(r.failed).toEqual([
+      { key: 'handyman-documents/p1/selfie/orphan.png', error: 'storage down' },
+    ]);
+    expect(r.copied).toEqual(['avatars/a.png']);
+  });
+
   it('removes the object again when the document is deleted between lookup and upload', async () => {
     const key = 'handyman-documents/p1/selfie/raced.png';
     put(key, PNG);

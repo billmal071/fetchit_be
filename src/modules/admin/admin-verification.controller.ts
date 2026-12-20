@@ -1,4 +1,4 @@
-import { Controller, Get, Patch, Param, Body, Query } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Patch, Param, Body, Query } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import type { HandymanProfile } from '@prisma/client';
@@ -13,9 +13,13 @@ import { IRequestUser } from '@common/interfaces';
 import type { IMeta, IDocumentWithSignedUrl } from '@common/interfaces';
 import { SUCCESS_MESSAGES } from '@common/constants';
 
-/** The profile version the admin loaded (required and validated as an ISO date by the DTO). */
+/** The profile version the admin loaded (the DTO already rejects unreal timestamps; this is the backstop). */
 function parseReviewedAt(value: string): Date {
-  return new Date(value);
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new BadRequestException('reviewedUpdatedAt must be a valid ISO-8601 timestamp');
+  }
+  return date;
 }
 
 @ApiTags('Admin - Handyman Verification')

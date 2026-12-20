@@ -246,6 +246,10 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
         isDocument &&
         !(await options.isDocumentReferenced(key))
       ) {
+        // An earlier run's post-upload undo may have failed, leaving the object
+        // in remote storage for a deleted document: remove it rather than skip
+        // past it forever. Deleting an absent key is a no-op.
+        if (!dryRun) await target.delete(key);
         result.unreferenced.push(key);
         log(`  [skip]  ${key} — no handyman_documents row references it (deleted); not copied`);
         continue;
