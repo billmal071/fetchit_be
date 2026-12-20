@@ -19,6 +19,7 @@ describe('EventsGateway', () => {
   const makeClient = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
     id: 'socket-1',
     handshake: { headers: {}, auth: {} },
+    connected: true,
     join: jest.fn(),
     disconnect: jest.fn(),
     ...overrides,
@@ -119,6 +120,35 @@ describe('EventsGateway', () => {
   it('disconnects when the token user no longer exists', async () => {
     jwtService.verifyAsync.mockResolvedValue({ sub: 'gone', email: 'a@b.com' });
     usersService.findById.mockResolvedValue(null);
+    const client = makeClient({
+      handshake: { headers: { authorization: 'Bearer tok' }, auth: {} },
+    });
+
+    await gateway.handleConnection(client as never);
+
+    expect(client.disconnect).toHaveBeenCalled();
+    expect(client.join).not.toHaveBeenCalled();
+  });
+
+  it('does not join or register a socket that closed during the user lookup', async () => {
+    jwtService.verifyAsync.mockResolvedValue({ sub: 'user-1', email: 'a@b.com' });
+    const client = makeClient({
+      handshake: { headers: { authorization: 'Bearer tok' }, auth: {} },
+    });
+    usersService.findById.mockImplementation(async () => {
+      client.connected = false;
+      return { id: 'user-1', status: 'ACTIVE', emailVerified: true, tokensValidAfter: null };
+    });
+
+    await gateway.handleConnection(client as never);
+
+    expect(client.join).not.toHaveBeenCalled();
+    expect(client.userId).toBeUndefined();
+  });
+
+  it('fails closed (disconnects, no join) when the user lookup throws', async () => {
+    jwtService.verifyAsync.mockResolvedValue({ sub: 'user-1', email: 'a@b.com' });
+    usersService.findById.mockRejectedValue(new Error('db down'));
     const client = makeClient({
       handshake: { headers: { authorization: 'Bearer tok' }, auth: {} },
     });

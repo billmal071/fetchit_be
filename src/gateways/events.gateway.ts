@@ -64,8 +64,26 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
 
       // Signature alone is not enough: apply the same account checks as
       // JwtStrategy (status, emailVerified, tokensValidAfter).
-      const user = await this.usersService.findById(payload.sub);
+      let user: Awaited<ReturnType<UsersService['findById']>>;
+      try {
+        user = await this.usersService.findById(payload.sub);
+      } catch (lookupError) {
+        // Fail closed, but report an infrastructure failure as such instead
+        // of as an invalid token. Clients can reconnect once reads recover.
+        this.logger.error(
+          `Client ${client.id} rejected: user lookup failed`,
+          lookupError instanceof Error ? lookupError.stack : String(lookupError),
+        );
+        client.disconnect();
+        return;
+      }
       assertAccessTokenUserValid(user, payload.iat);
+
+      // The socket may have closed during the lookup; handleDisconnect has
+      // already run, so registering it now would leak the entry and room.
+      if (!client.connected) {
+        return;
+      }
 
       client.userId = payload.sub;
       client.email = payload.email;
