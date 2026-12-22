@@ -57,6 +57,7 @@ describe('AuthService', () => {
 
   const mockRefreshSessionRepo = {
     create: jest.fn(),
+    createForLogin: jest.fn(),
     findActiveByTokenHash: jest.fn(),
     revokeByTokenHash: jest.fn(),
     revokeAllForUser: jest.fn(),
@@ -71,6 +72,7 @@ describe('AuthService', () => {
     jest.clearAllMocks();
     mockJwtService.signAsync.mockResolvedValue('mock-jwt-token');
     mockJwtService.decode.mockReturnValue({ exp: futureExp });
+    mockRefreshSessionRepo.createForLogin.mockResolvedValue('created');
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -192,14 +194,43 @@ describe('AuthService', () => {
       expect(usersService.findByEmail).toHaveBeenCalledWith('john@example.com');
       expect(jwtService.signAsync).toHaveBeenCalledTimes(2);
       // Bug #12: login must only INSERT this device's session, never touch
-      // any other device's row.
-      expect(refreshSessionRepo.create).toHaveBeenCalledWith({
-        userId: 'user-1',
-        tokenHash: hashToken('mock-jwt-token'),
-        expiresAt: new Date(futureExp * 1000),
-      });
+      // any other device's row. The session is issued only against the hash
+      // the password was verified with (reset race, see createForLogin).
+      expect(refreshSessionRepo.createForLogin).toHaveBeenCalledWith(
+        {
+          userId: 'user-1',
+          tokenHash: hashToken('mock-jwt-token'),
+          expiresAt: new Date(futureExp * 1000),
+        },
+        hashedPassword,
+      );
+      expect(refreshSessionRepo.create).not.toHaveBeenCalled();
       expect(refreshSessionRepo.revokeAllForUser).not.toHaveBeenCalled();
       expect(usersService.updateLastLogin).toHaveBeenCalledWith('user-1');
+    });
+
+    it('refuses the login when a password reset committed after the password check', async () => {
+      // The old password verified, but by the time the session is issued
+      // under the user row lock the stored hash has changed.
+      usersService.findByEmail.mockResolvedValue(createMockUser());
+      refreshSessionRepo.createForLogin.mockResolvedValue('credentials_changed');
+
+      await expect(
+        authService.login({ email: 'john@example.com', password: rawPassword }),
+      ).rejects.toThrow(InvalidCredentialsException);
+
+      expect(usersService.updateLastLogin).not.toHaveBeenCalled();
+    });
+
+    it('refuses the login when the account was deactivated after the status check', async () => {
+      usersService.findByEmail.mockResolvedValue(createMockUser());
+      refreshSessionRepo.createForLogin.mockResolvedValue('not_active');
+
+      await expect(
+        authService.login({ email: 'john@example.com', password: rawPassword }),
+      ).rejects.toThrow(AccountSuspendedException);
+
+      expect(usersService.updateLastLogin).not.toHaveBeenCalled();
     });
 
     it('should throw InvalidCredentialsException when user not found', async () => {
@@ -256,6 +287,7 @@ describe('AuthService', () => {
 
       expect(jwtService.signAsync).not.toHaveBeenCalled();
       expect(refreshSessionRepo.create).not.toHaveBeenCalled();
+      expect(refreshSessionRepo.createForLogin).not.toHaveBeenCalled();
     });
   });
 

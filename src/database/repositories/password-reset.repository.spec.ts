@@ -4,16 +4,36 @@ import { PrismaService } from '../prisma.service';
 import { PasswordResetRepository } from './password-reset.repository';
 
 const makeRepo = (consumedCount: number, row: unknown = null) => {
+  // Every DB call is appended to `calls`, so tests can assert lock ordering.
+  const calls: string[] = [];
+  const track = <T>(name: string, result: T) =>
+    jest.fn(async (..._args: unknown[]) => {
+      calls.push(name);
+      return result;
+    });
   const tx = {
+    $executeRawUnsafe: track('set-local', 0),
+    $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
+      calls.push(strings.join('?').includes('FOR NO KEY UPDATE') ? 'lock-user' : 'query');
+      return [];
+    }),
     passwordReset: {
-      updateMany: jest.fn(async () => ({ count: consumedCount })),
-      findUnique: jest.fn(async () => row),
+      updateMany: track('passwordReset.updateMany', { count: consumedCount }),
+      findUnique: track('passwordReset.findUnique', row),
+      create: track('passwordReset.create', { id: 'new' }),
     },
-    user: { update: jest.fn(async () => ({})) },
-    refreshSession: { updateMany: jest.fn(async () => ({ count: 2 })) },
+    user: { update: track('user.update', {}) },
+    refreshSession: { updateMany: track('refreshSession.updateMany', { count: 2 }) },
   };
-  const prisma = { $transaction: jest.fn(async (cb: (t: typeof tx) => unknown) => cb(tx)) };
-  return { tx, repo: new PasswordResetRepository(prisma as unknown as PrismaService) };
+  const prisma = {
+    $transaction: jest.fn(async (cb: (t: typeof tx) => unknown, _opts?: unknown) => cb(tx)),
+  };
+  return {
+    tx,
+    calls,
+    prisma,
+    repo: new PasswordResetRepository(prisma as unknown as PrismaService),
+  };
 };
 
 describe('PasswordResetRepository.resetPasswordWithToken', () => {
@@ -33,6 +53,28 @@ describe('PasswordResetRepository.resetPasswordWithToken', () => {
     expect(tx.refreshSession.updateMany).toHaveBeenCalledWith({
       where: { userId: 'u1', revokedAt: null },
       data: { revokedAt: expect.any(Date) },
+    });
+  });
+
+  it('takes the user row lock before consuming the token and changing the password', async () => {
+    const { tx, calls, prisma, repo } = makeRepo(1);
+
+    await repo.resetPasswordWithToken('t1', 'u1', 'hash');
+
+    // Same lock createForLogin takes, held for the whole transaction, so a
+    // login that verified the old password cannot insert a session after
+    // this reset's revoke. User row before token row matches issueToken, so
+    // the two cannot deadlock.
+    expect(calls.filter((c) => c !== 'set-local')).toEqual([
+      'lock-user',
+      'passwordReset.updateMany',
+      'user.update',
+      'refreshSession.updateMany',
+    ]);
+    expect(tx.$queryRaw.mock.calls[0].slice(1)).toEqual(['u1']);
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      maxWait: 5_000,
+      timeout: 10_000,
     });
   });
 
@@ -64,5 +106,34 @@ describe('PasswordResetRepository.resetPasswordWithToken', () => {
     await expect(repo.resetPasswordWithToken('t1', 'u1', 'hash')).rejects.toThrow(
       new BadRequestException(ERROR_MESSAGES.TOKEN_INVALID),
     );
+  });
+});
+
+describe('PasswordResetRepository.issueToken', () => {
+  it('invalidates earlier unused tokens and inserts the new one under the user row lock', async () => {
+    const { tx, calls, prisma, repo } = makeRepo(1);
+    const expiresAt = new Date(Date.now() + 3_600_000);
+
+    await expect(repo.issueToken('u1', 'tok', expiresAt)).resolves.toEqual({ id: 'new' });
+
+    // Two concurrent requests serialise on the lock, so the second one's
+    // invalidate sees the first one's committed token: one live token left.
+    expect(calls.filter((c) => c !== 'set-local')).toEqual([
+      'lock-user',
+      'passwordReset.updateMany',
+      'passwordReset.create',
+    ]);
+    expect(tx.$queryRaw.mock.calls[0].slice(1)).toEqual(['u1']);
+    expect(tx.passwordReset.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'u1', usedAt: null },
+      data: { usedAt: expect.any(Date) },
+    });
+    expect(tx.passwordReset.create).toHaveBeenCalledWith({
+      data: { token: 'tok', expiresAt, user: { connect: { id: 'u1' } } },
+    });
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      maxWait: 5_000,
+      timeout: 10_000,
+    });
   });
 });

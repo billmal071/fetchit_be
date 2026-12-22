@@ -43,19 +43,12 @@ export class PasswordResetService {
       return;
     }
 
-    // Invalidate existing tokens for this user using repository
-    await this.passwordResetRepository.invalidateUserTokens(user.id);
-
     // Generate secure token
     const token = randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
 
-    // Store token using repository
-    await this.passwordResetRepository.create({
-      token,
-      expiresAt,
-      user: { connect: { id: user.id } },
-    });
+    // Store it, invalidating every earlier unused token in the same transaction
+    await this.passwordResetRepository.issueToken(user.id, token, expiresAt);
 
     // Build reset URL
     const resetUrl = `${this.frontendUrl}/auth/reset-password?token=${token}`;

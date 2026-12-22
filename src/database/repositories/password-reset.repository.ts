@@ -3,6 +3,7 @@ import { PasswordReset, Prisma } from '@prisma/client';
 import { BadRequestException } from '@/common/exceptions';
 import { ERROR_MESSAGES } from '@/common/constants';
 import { PrismaService } from '../prisma.service';
+import { USER_ROW_LOCK_TX_OPTIONS, lockUserRow } from '../user-row-lock';
 import { IPasswordResetRepository, PasswordResetWithUser } from './interfaces';
 
 @Injectable()
@@ -93,6 +94,13 @@ export class PasswordResetRepository implements IPasswordResetRepository {
     hashedPassword: string,
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      // User row lock FIRST (same order as issueToken, so the two cannot
+      // deadlock on a token row). It also serialises with a login issuing a
+      // session (RefreshSessionRepository.createForLogin): a login that
+      // checked the old password either committed its session before this
+      // lock (and is revoked below) or re-reads the new hash and is refused.
+      await lockUserRow(tx, userId);
+
       // Atomic single-use consume: only one concurrent request can win.
       const consumed = await tx.passwordReset.updateMany({
         where: { id: tokenId, usedAt: null, expiresAt: { gt: new Date() } },
@@ -116,7 +124,22 @@ export class PasswordResetRepository implements IPasswordResetRepository {
         where: { userId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
-    });
+    }, USER_ROW_LOCK_TX_OPTIONS);
+  }
+
+  async issueToken(userId: string, token: string, expiresAt: Date): Promise<PasswordReset> {
+    return this.prisma.$transaction(async (tx) => {
+      // Without the lock, two concurrent requests would each invalidate
+      // before either inserts, and both new tokens would stay live.
+      await lockUserRow(tx, userId);
+      await tx.passwordReset.updateMany({
+        where: { userId, usedAt: null },
+        data: { usedAt: new Date() },
+      });
+      return tx.passwordReset.create({
+        data: { token, expiresAt, user: { connect: { id: userId } } },
+      });
+    }, USER_ROW_LOCK_TX_OPTIONS);
   }
 
   async deleteByUserId(userId: string): Promise<void> {
