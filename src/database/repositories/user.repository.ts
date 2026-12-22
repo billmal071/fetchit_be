@@ -38,7 +38,7 @@ export class UserRepository implements IUserRepository {
   async findAll(options?: {
     skip?: number;
     take?: number;
-    orderBy?: Record<string, 'asc' | 'desc'>;
+    orderBy?: Record<string, 'asc' | 'desc'> | Record<string, 'asc' | 'desc'>[];
   }): Promise<User[]> {
     return this.prisma.user.findMany({
       where: { deletedAt: null },
