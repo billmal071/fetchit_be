@@ -113,7 +113,7 @@ export class AdminVerificationService {
   async approveHandyman(
     profileId: string,
     adminUserId: string,
-    reviewedUpdatedAt: Date,
+    reviewedUpdatedAt?: Date,
   ): Promise<HandymanProfile> {
     const profile = await this.findPendingProfile(profileId, VerificationStatus.VERIFIED);
     const user = await this.loadUser(profile.userId);
@@ -169,7 +169,7 @@ export class AdminVerificationService {
     profileId: string,
     adminUserId: string,
     dto: Pick<RejectHandymanDto, 'reason'>,
-    reviewedUpdatedAt: Date,
+    reviewedUpdatedAt?: Date,
   ): Promise<HandymanProfile> {
     const profile = await this.findPendingProfile(profileId, VerificationStatus.REJECTED);
     const user = await this.loadUser(profile.userId);
@@ -194,7 +194,14 @@ export class AdminVerificationService {
 
     this.notify(
       EVENTS.HANDYMAN_REJECTED,
-      new HandymanRejectedEvent(profile.userId, profileId, user.email, user.username, dto.reason),
+      new HandymanRejectedEvent(
+        profile.userId,
+        profileId,
+        user.email,
+        user.username,
+        dto.reason,
+        decided.updatedAt,
+      ),
     );
     await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_REJECT, profileId, {
       reason: dto.reason,
@@ -227,7 +234,7 @@ export class AdminVerificationService {
     tx: Prisma.TransactionClient,
     profileId: string,
     to: VerificationStatus,
-    reviewedUpdatedAt: Date,
+    reviewedUpdatedAt: Date | undefined,
   ): Promise<HandymanProfile> {
     const profile = await this.profileRepo.findById(profileId, tx);
     if (!profile) {
@@ -236,10 +243,32 @@ export class AdminVerificationService {
     if (profile.verificationStatus !== VerificationStatus.DOCUMENTS_SUBMITTED) {
       throw new InvalidVerificationTransitionException(profile.verificationStatus, to);
     }
+    this.assertReviewedVersion(profile, reviewedUpdatedAt, to);
+    return profile;
+  }
+
+  /**
+   * 409 when the admin reviewed a different version. An omitted version is
+   * accepted while admin clients roll out (TODO: make it required): the caller
+   * has still checked the profile is under review, under the lock, so only the
+   * reject-then-resubmit case goes undetected. Logged so the follow-up can
+   * confirm nothing omits it any more.
+   */
+  private assertReviewedVersion(
+    profile: HandymanProfile,
+    reviewedUpdatedAt: Date | undefined,
+    action: string,
+  ): void {
+    if (reviewedUpdatedAt === undefined) {
+      this.logger.warn(
+        `${action} on handyman profile ${profile.id} without reviewedUpdatedAt; ` +
+          'stale-review check skipped (client predates it)',
+      );
+      return;
+    }
     if (reviewedUpdatedAt.getTime() !== profile.updatedAt.getTime()) {
       throw new StaleVerificationSubmissionException();
     }
-    return profile;
   }
 
   /** The row as the decision wrote it, read inside the lock. */
@@ -326,7 +355,8 @@ export class AdminVerificationService {
     adminUserId: string,
     dto: ReviewDocumentDto,
   ): Promise<IDocumentWithSignedUrl> {
-    const reviewedUpdatedAt = new Date(dto.reviewedUpdatedAt);
+    const reviewedUpdatedAt =
+      dto.reviewedUpdatedAt == null ? undefined : new Date(dto.reviewedUpdatedAt);
 
     // The document update and, for a rejected required document, the profile's
     // move to REJECTED commit atomically under the per-profile lock. So a failed
@@ -353,9 +383,7 @@ export class AdminVerificationService {
           VerificationStatus.DOCUMENTS_SUBMITTED,
         );
       }
-      if (reviewedUpdatedAt.getTime() !== profile.updatedAt.getTime()) {
-        throw new StaleVerificationSubmissionException();
-      }
+      this.assertReviewedVersion(profile, reviewedUpdatedAt, `document review ${docId}`);
 
       const updated = await this.documentRepo.update(
         docId,
@@ -368,7 +396,7 @@ export class AdminVerificationService {
         tx,
       );
 
-      let rejection: { userId: string; reason: string } | null = null;
+      let rejection: { userId: string; reason: string; version: Date } | null = null;
       if (
         dto.status === DocumentStatus.REJECTED &&
         REQUIRED_HANDYMAN_DOCUMENT_TYPES.includes(updated.type) &&
@@ -394,7 +422,10 @@ export class AdminVerificationService {
           // document must never be committed without the profile transition.
           throw new StaleVerificationSubmissionException();
         }
-        rejection = { userId: profile.userId, reason };
+        // The version this rejection committed, so the notice can be withheld
+        // if the handyman has already resubmitted by the time it is delivered.
+        const rejected = await this.reloadProfile(profileId, tx);
+        rejection = { userId: profile.userId, reason, version: rejected.updatedAt };
       }
       return { updated, rejection };
     });
@@ -432,6 +463,7 @@ export class AdminVerificationService {
             user.email,
             user.username,
             rejection.reason,
+            rejection.version,
           ),
         );
       } catch (error) {

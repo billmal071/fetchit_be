@@ -1,6 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
+import { VerificationStatus } from '@prisma/client';
 import { EVENTS } from '@/common/constants';
+import { HANDYMAN_PROFILE_REPOSITORY, IHandymanProfileRepository } from '@/database/repositories';
 import {
   HandymanVerifiedEvent,
   HandymanRejectedEvent,
@@ -12,7 +14,11 @@ import { EmailService } from '../services';
 export class HandymanEventsListener {
   private readonly logger = new Logger(HandymanEventsListener.name);
 
-  constructor(private readonly emailService: EmailService) {}
+  constructor(
+    private readonly emailService: EmailService,
+    @Inject(HANDYMAN_PROFILE_REPOSITORY)
+    private readonly profileRepo: IHandymanProfileRepository,
+  ) {}
 
   @OnEvent(EVENTS.HANDYMAN_VERIFIED)
   async handleHandymanVerified(event: HandymanVerifiedEvent): Promise<void> {
@@ -39,6 +45,19 @@ export class HandymanEventsListener {
   @OnEvent(EVENTS.HANDYMAN_REJECTED)
   async handleHandymanRejected(event: HandymanRejectedEvent): Promise<void> {
     try {
+      // Deliver from the committed state: if the profile has moved on since
+      // this rejection (the handyman replaced the document and resubmitted, or
+      // it was rejected again with another reason), this notice is stale.
+      const current = await this.profileRepo.findById(event.handymanProfileId);
+      if (
+        current?.verificationStatus !== VerificationStatus.REJECTED ||
+        current.updatedAt.getTime() !== event.rejectedVersion.getTime()
+      ) {
+        this.logger.log(
+          `Skipping stale rejection notice for handyman profile ${event.handymanProfileId}`,
+        );
+        return;
+      }
       this.logger.log(`Handyman rejected: ${event.email}, reason: ${event.reason}`);
       await this.emailService.sendEmail({
         to: event.email,

@@ -67,6 +67,14 @@ describe('AdminVerificationController', () => {
     expect(service.rejectHandyman).toHaveBeenCalledWith('p1', 'admin1', dto, new Date(reviewed));
   });
 
+  it('accepts an old admin client that sends no reviewed version', async () => {
+    await controller.approveHandyman('p1', admin, {});
+    expect(service.approveHandyman).toHaveBeenCalledWith('p1', 'admin1', undefined);
+    const dto: RejectHandymanDto = { reason: 'x' };
+    await controller.rejectHandyman('p1', dto, admin);
+    expect(service.rejectHandyman).toHaveBeenCalledWith('p1', 'admin1', dto, undefined);
+  });
+
   it('reviewDocument calls service with all params', async () => {
     const dto = { status: 'APPROVED', reviewedUpdatedAt: REVIEWED } as ReviewDocumentDto;
     const result = await controller.reviewDocument('p1', 'd1', dto, admin);

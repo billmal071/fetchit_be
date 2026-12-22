@@ -13,8 +13,8 @@ describe.each([
   const check = (body: object): Promise<unknown[]> =>
     validate(plainToInstance(Dto as new () => object, { ...base, ...body }));
 
-  it('is required', async () => {
-    expect(await check({})).toHaveLength(1);
+  it('is optional during the admin-client rollout, but never blank', async () => {
+    expect(await check({})).toHaveLength(0);
     expect(await check({ reviewedUpdatedAt: '' })).toHaveLength(1);
   });
 

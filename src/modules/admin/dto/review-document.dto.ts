@@ -25,10 +25,10 @@ export class ReviewDocumentDto {
   @IsString()
   rejectionReason?: string;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     description: REVIEWED_UPDATED_AT_DESCRIPTION,
     example: '2026-01-15T10:30:00.000Z',
   })
   @IsReviewedUpdatedAt()
-  reviewedUpdatedAt: string;
+  reviewedUpdatedAt?: string;
 }

@@ -1,14 +1,15 @@
 import { applyDecorators } from '@nestjs/common';
-import { IsDateString, IsNotEmpty, Matches, ValidateBy } from 'class-validator';
-import { ApiProperty } from '@nestjs/swagger';
+import { IsDateString, IsNotEmpty, IsOptional, Matches, ValidateBy } from 'class-validator';
+import { ApiPropertyOptional } from '@nestjs/swagger';
 
 /** Shared by the approve, reject and document-review requests. */
 export const REVIEWED_UPDATED_AT_DESCRIPTION =
   'The `updatedAt` of the handyman profile as returned when the admin loaded it for review. ' +
-  'REQUIRED (ISO-8601 with timezone): every decision is bound to the submission the admin saw. ' +
-  'If the profile has changed since (e.g. it was rejected and resubmitted), the decision is ' +
-  'refused with 409 instead of being applied to a submission the admin never saw; a missing or ' +
-  'invalid value is refused with 400.';
+  'ISO-8601 with timezone. When sent, the decision is bound to the submission the admin saw: ' +
+  'if the profile has changed since (e.g. it was rejected and resubmitted), it is refused with ' +
+  '409 instead of being applied to a submission the admin never saw. An invalid value is ' +
+  'refused with 400. Optional during the admin-client rollout (an omitted value still requires ' +
+  'the profile to be under review, but cannot detect a resubmission); it will become required.';
 
 const ISO_PARTS =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
@@ -28,11 +29,14 @@ export function isRealIsoTimestamp(value: unknown): boolean {
 }
 
 /**
- * Required, ISO-8601 and carrying an explicit timezone (`Z` or `+hh:mm`): a
+ * Optional for now (TODO: make required once every admin client sends it), but
+ * when present it must be non-empty, ISO-8601 and carrying an explicit timezone (`Z` or `+hh:mm`): a
  * zone-less timestamp would be read in the server's zone and never match.
  */
 export const IsReviewedUpdatedAt = (): PropertyDecorator =>
   applyDecorators(
+    // Skips validation only for an absent/null value; '' still fails IsNotEmpty.
+    IsOptional(),
     IsNotEmpty(),
     IsDateString({ strict: true }),
     ValidateBy({
@@ -48,10 +52,10 @@ export const IsReviewedUpdatedAt = (): PropertyDecorator =>
   );
 
 export class ApproveHandymanDto {
-  @ApiProperty({
+  @ApiPropertyOptional({
     description: REVIEWED_UPDATED_AT_DESCRIPTION,
     example: '2026-01-15T10:30:00.000Z',
   })
   @IsReviewedUpdatedAt()
-  reviewedUpdatedAt: string;
+  reviewedUpdatedAt?: string;
 }

@@ -8,6 +8,10 @@ const check = (body: object): Promise<unknown[]> =>
   validate(plainToInstance(ReviewDocumentDto, body));
 
 describe('ReviewDocumentDto', () => {
+  it('accepts an omitted reviewedUpdatedAt during the admin-client rollout', async () => {
+    expect(await check({ status: 'APPROVED' })).toHaveLength(0);
+  });
+
   it('requires a non-blank reason when rejecting', async () => {
     expect(await check({ status: 'REJECTED', reviewedUpdatedAt: RV })).toHaveLength(1);
     expect(
@@ -29,7 +33,6 @@ describe('ReviewDocumentDto', () => {
   });
 
   it.each([
-    ['missing', undefined],
     ['empty', ''],
     ['not a date', 'yesterday'],
     ['no timezone', '2026-01-15T10:30:00.000'],

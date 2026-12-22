@@ -13,8 +13,13 @@ import { IRequestUser } from '@common/interfaces';
 import type { IMeta, IDocumentWithSignedUrl } from '@common/interfaces';
 import { SUCCESS_MESSAGES } from '@common/constants';
 
-/** The profile version the admin loaded (the DTO already rejects unreal timestamps; this is the backstop). */
-function parseReviewedAt(value: string): Date {
+/**
+ * The profile version the admin loaded, or undefined when the client did not
+ * send one (still allowed during the admin-client rollout). The DTO already
+ * rejects unreal timestamps; this is the backstop.
+ */
+export function parseReviewedAt(value: string | undefined): Date | undefined {
+  if (value === undefined || (value as unknown) === null) return undefined;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
     throw new BadRequestException('reviewedUpdatedAt must be a valid ISO-8601 timestamp');

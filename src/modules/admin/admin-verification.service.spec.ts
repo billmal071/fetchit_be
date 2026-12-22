@@ -336,6 +336,55 @@ describe('AdminVerificationService', () => {
       );
     });
 
+    describe('without reviewedUpdatedAt (admin client predates it)', () => {
+      it('still approves under the lock, bound to the version read there', async () => {
+        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+        mockDocumentRepo.findByProfileId.mockResolvedValue(approvedDocs);
+        mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+
+        await service.approveHandyman(profileId, adminUserId);
+
+        expect(mockPrisma.withProfileLock).toHaveBeenCalledWith(profileId, expect.any(Function));
+        expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
+          profileId,
+          [VerificationStatus.DOCUMENTS_SUBMITTED],
+          VerificationStatus.VERIFIED,
+          adminUserId,
+          null,
+          mockProfile.updatedAt,
+          mockTx,
+        );
+      });
+
+      it('still enforces the required documents', async () => {
+        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+        mockDocumentRepo.findByProfileId.mockResolvedValue([approvedDocs[0]]);
+
+        await expect(service.approveHandyman(profileId, adminUserId)).rejects.toThrow(
+          BadRequestException,
+        );
+        expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+      });
+
+      it('refuses when the profile left review before the lock was taken', async () => {
+        mockProfileRepo.findById
+          .mockResolvedValueOnce(mockProfile) // pre-lock read: under review
+          .mockResolvedValueOnce({
+            ...mockProfile,
+            verificationStatus: VerificationStatus.REJECTED,
+          });
+        mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+
+        await expect(service.approveHandyman(profileId, adminUserId)).rejects.toThrow(
+          InvalidVerificationTransitionException,
+        );
+        expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+        expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+      });
+    });
+
     it('should throw ResourceNotFoundException when profile not found', async () => {
       mockProfileRepo.findById.mockResolvedValue(null);
 
@@ -374,6 +423,7 @@ describe('AdminVerificationService', () => {
       const rejectedProfile = {
         ...mockProfile,
         verificationStatus: VerificationStatus.REJECTED,
+        updatedAt: new Date(mockProfile.updatedAt.getTime() + 1000),
       };
       const dto = { reason: 'Documents are unclear' };
 
@@ -409,6 +459,8 @@ describe('AdminVerificationService', () => {
           email: mockUser.email,
           username: mockUser.username,
           reason: dto.reason,
+          // The committed version, so a notice delivered after a resubmit is withheld.
+          rejectedVersion: rejectedProfile.updatedAt,
         }),
       );
     });
@@ -596,9 +648,16 @@ describe('AdminVerificationService', () => {
       });
 
       it('sends the profile back with the document reason so the handyman can replace it', async () => {
+        const committed = {
+          ...mockProfile,
+          verificationStatus: VerificationStatus.REJECTED,
+          updatedAt: new Date(mockProfile.updatedAt.getTime() + 1000),
+        };
         mockDocumentRepo.findById.mockResolvedValue(mockDocument);
         mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
-        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockProfileRepo.findById
+          .mockResolvedValueOnce(mockProfile) // under the lock
+          .mockResolvedValueOnce(committed); // after the transition
         mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
         mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
 
@@ -616,7 +675,11 @@ describe('AdminVerificationService', () => {
         expect(mockPrisma.withProfileLock).toHaveBeenCalledWith(profileId, expect.any(Function));
         expect(mockEventEmitter.emit).toHaveBeenCalledWith(
           EVENTS.HANDYMAN_REJECTED,
-          expect.objectContaining({ handymanProfileId: profileId, reason: 'Unreadable' }),
+          expect.objectContaining({
+            handymanProfileId: profileId,
+            reason: 'Unreadable',
+            rejectedVersion: committed.updatedAt,
+          }),
         );
         expect(mockAuditService.log).toHaveBeenCalledWith(
           expect.objectContaining({ action: 'HANDYMAN_REJECT', entityId: profileId }),
@@ -651,6 +714,42 @@ describe('AdminVerificationService', () => {
           mockProfile.updatedAt,
           mockTx,
         );
+      });
+
+      it('without reviewedUpdatedAt, still rejects the profile atomically under the lock', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
+        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+        mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+        const legacy = { status: dto.status, rejectionReason: dto.rejectionReason };
+
+        await service.reviewDocument(profileId, 'doc-1', adminUserId, legacy);
+
+        expect(mockDocumentRepo.update).toHaveBeenCalledWith('doc-1', expect.anything(), mockTx);
+        expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
+          profileId,
+          [VerificationStatus.DOCUMENTS_SUBMITTED],
+          VerificationStatus.REJECTED,
+          adminUserId,
+          'Unreadable',
+          mockProfile.updatedAt,
+          mockTx,
+        );
+      });
+
+      it('without reviewedUpdatedAt, still refuses once the profile is not under review', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockProfileRepo.findById.mockResolvedValue({
+          ...mockProfile,
+          verificationStatus: VerificationStatus.VERIFIED,
+        });
+        const legacy = { status: dto.status, rejectionReason: dto.rejectionReason };
+
+        await expect(
+          service.reviewDocument(profileId, 'doc-1', adminUserId, legacy),
+        ).rejects.toThrow(InvalidVerificationTransitionException);
+        expect(mockDocumentRepo.update).not.toHaveBeenCalled();
       });
 
       it('refuses (409) to act on a submission newer than the one the admin reviewed', async () => {
