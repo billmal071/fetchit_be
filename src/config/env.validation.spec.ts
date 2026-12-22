@@ -533,7 +533,12 @@ describe('AUTH_ENFORCE_TOKEN_CUTOFF (dark launch)', () => {
     try {
       return fn();
     } finally {
-      process.env = saved;
+      // Restore in place: replacing process.env with a plain object would drop
+      // its string coercion for every later test in the file.
+      for (const name of Object.keys(process.env)) {
+        if (!(name in saved)) delete process.env[name];
+      }
+      Object.assign(process.env, saved);
     }
   };
 
