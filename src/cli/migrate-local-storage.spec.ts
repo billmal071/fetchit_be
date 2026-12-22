@@ -166,98 +166,10 @@ describe('migrateLocalStorage', () => {
     expect(dry.buckets.get(PRIVATE)?.has(key)).toBe(true);
   });
 
-  it('lists the remote deletions a live run would make in the dry run', async () => {
-    const orphan = 'handyman-documents/p1/selfie/orphan.png';
-    const localOnly = 'handyman-documents/p1/selfie/never-copied.png';
-    put(orphan, PNG);
-    put(localOnly, PNG);
-    const buckets: Buckets = new Map([[PRIVATE, new Map([[orphan, PNG]])]]);
-    const r = await run({ isDocumentReferenced: async () => false, dryRun: true, buckets }).result;
-    expect(r.unreferenced).toEqual([localOnly, orphan]);
-    expect(r.deleted).toEqual([orphan]);
-    expect(buckets.get(PRIVATE)?.has(orphan)).toBe(true);
-  });
-
-  describe('reconciling after an interrupted run whose local file is gone', () => {
-    const NOW = new Date('2026-06-01T12:00:00Z');
-    const old = new Date(NOW.getTime() - 2 * 60 * 60 * 1000);
-    const fresh = new Date(NOW.getTime() - 60 * 1000);
-    const orphan = 'handyman-documents/p1/selfie/orphan.png';
-    const kept = 'handyman-documents/p1/government_id/kept.png';
-    const committing = 'handyman-documents/p2/selfie/in-flight.png';
-    const seed = (): Buckets =>
-      new Map([
-        [
-          PRIVATE,
-          new Map([
-            [orphan, PNG],
-            [kept, PNG],
-            [committing, PNG],
-          ]),
-        ],
-      ]);
-    const listing = [
-      { key: orphan, lastModified: old },
-      { key: kept, lastModified: old },
-      { key: committing, lastModified: fresh },
-    ];
-    const opts = {
-      isDocumentReferenced: async (key: string): Promise<boolean> => key === kept,
-      listRemoteDocuments: async (): Promise<typeof listing> => listing,
-      now: (): Date => NOW,
-    };
-
-    it('removes only old rowless objects, resuming from bucket state alone', async () => {
-      const buckets = seed();
-      const r = await run({ ...opts, buckets }).result;
-      expect(r.deleted).toEqual([orphan]);
-      expect([...buckets.get(PRIVATE)!.keys()]).toEqual([kept, committing]);
-      // Re-running is a no-op apart from re-reporting nothing new.
-      const again = await run({
-        ...opts,
-        buckets,
-        listRemoteDocuments: async () => listing.filter((o) => o.key !== orphan),
-      }).result;
-      expect(again.deleted).toEqual([]);
-      expect([...buckets.get(PRIVATE)!.keys()]).toEqual([kept, committing]);
-    });
-
-    it('previews the deletions in a dry run without deleting', async () => {
-      const buckets = seed();
-      const r = await run({ ...opts, buckets, dryRun: true }).result;
-      expect(r.deleted).toEqual([orphan]);
-      expect(buckets.get(PRIVATE)!.size).toBe(3);
-    });
-
-    it('deletes nothing for a key whose row lookup fails', async () => {
-      const buckets = seed();
-      const r = await run({
-        ...opts,
-        buckets,
-        isDocumentReferenced: async () => {
-          throw new Error('db down');
-        },
-      }).result;
-      expect(r.deleted).toEqual([]);
-      expect(r.failed.map((f) => f.key)).toEqual([orphan, kept]);
-      expect(buckets.get(PRIVATE)!.size).toBe(3);
-    });
-
-    it('runs with no local tree at all', async () => {
-      rmSync(root, { recursive: true, force: true });
-      const buckets = seed();
-      const r = await run({ ...opts, buckets }).result;
-      expect(r.failed).toEqual([]);
-      expect(r.deleted).toEqual([orphan]);
-    });
-  });
-
   it('reports a failed orphan delete as failed without aborting the run', async () => {
     put('handyman-documents/p1/selfie/orphan.png', PNG);
     put('avatars/a.png', PNG);
-    const buckets: Buckets = new Map([
-      [PRIVATE, new Map([['handyman-documents/p1/selfie/orphan.png', PNG]])],
-    ]);
+    const buckets: Buckets = new Map();
     const target = makeTarget(buckets);
     target.delete = async (): Promise<void> => {
       throw new Error('storage down');

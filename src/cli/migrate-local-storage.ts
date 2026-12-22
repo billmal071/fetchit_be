@@ -38,21 +38,11 @@
  *
  * The local files are NOT deleted. Remove them by hand once the app is
  * verified against Neon.
- *
- * Interrupted runs: every step re-derives its state (remote HEAD, the
- * handyman_documents row), so re-running resumes. A document deleted while a
- * run was copying it, with the run stopped before its undo, leaves a rowless
- * object in Neon; the next run removes it while the local file still exists.
- * If the local file is already gone, run with `--reconcile-documents`: it
- * lists `handyman-documents/` in the bucket and removes objects no row
- * references (older than an hour, so an upload still committing is left
- * alone). Preview with `--dry-run --reconcile-documents`, and check the
- * database and bucket are the intended pair first.
  */
 /* eslint-disable no-console -- standalone CLI: stdout is its interface */
 import { existsSync, promises as fs } from 'fs';
 import { join, relative, resolve, sep } from 'path';
-import { HeadObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
+import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { PrismaClient } from '@prisma/client';
 import configuration from '@/config/configuration';
 import { HANDYMAN_DOCUMENT_PREFIX, validateEnv } from '@/config/env.validation';
@@ -64,9 +54,6 @@ import type { IStorageUploadInput, IStoredObject } from '@/storage/interfaces';
 
 /** Only users.avatar holds storage URLs; every other column holds a key. */
 export const AVATAR_PREFIX = 'avatars';
-
-/** A remote document younger than this may be an upload whose row has not committed yet. */
-export const RECONCILE_GRACE_MS = 60 * 60 * 1000;
 
 const FALLBACK_CONTENT_TYPE = 'application/octet-stream';
 
@@ -155,13 +142,6 @@ export interface IMigrationOptions {
    * is reported as failed and NOT copied (fail safe).
    */
   isDocumentReferenced?(key: string): Promise<boolean>;
-  /**
-   * Opt-in (`--reconcile-documents`): every `handyman-documents/` object in
-   * the bucket. Objects no row references and older than RECONCILE_GRACE_MS
-   * are deleted, recovering orphans whose local source is already gone.
-   */
-  listRemoteDocuments?(): Promise<Array<{ key: string; lastModified: Date }>>;
-  now?: () => Date;
   dryRun: boolean;
   log?: (line: string) => void;
 }
@@ -175,8 +155,6 @@ export interface IMigrationResult {
   unsafe: string[];
   /** Handyman documents with no database row (deleted): not copied. */
   unreferenced: string[];
-  /** Rowless document objects removed from the bucket (or that would be, in a dry run). */
-  deleted: string[];
   failed: Array<{ key: string; error: string }>;
   /** users.avatar rows rewritten (or that would be, in a dry run). */
   avatarRowsUpdated: number;
@@ -238,7 +216,6 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
     conflicts: [],
     unsafe: [],
     unreferenced: [],
-    deleted: [],
     failed: [],
     avatarRowsUpdated: 0,
     avatarsNotPublic: [],
@@ -247,10 +224,7 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
   // Keys now present in the target, so their avatar rows may be repointed.
   const inTarget: string[] = [];
 
-  // The local tree may be gone entirely when only reconciling remote orphans.
-  const listing: ILocalListing = existsSync(root)
-    ? await listLocalKeys(root)
-    : { keys: [], unreadable: [] };
+  const listing = await listLocalKeys(root);
   for (const { dir, error } of listing.unreadable) {
     result.failed.push({ key: `${dir}/`, error: `could not list directory: ${error}` });
     log(`  [FAIL]  ${dir}/ — could not list directory: ${error}`);
@@ -274,15 +248,10 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
       ) {
         // An earlier run's post-upload undo may have failed, leaving the object
         // in remote storage for a deleted document: remove it rather than skip
-        // past it forever. Listed separately so a dry run shows the deletion.
+        // past it forever. Deleting an absent key is a no-op.
+        if (!dryRun) await target.delete(key);
         result.unreferenced.push(key);
         log(`  [skip]  ${key} — no handyman_documents row references it (deleted); not copied`);
-        const bucket = target.bucketFor(key);
-        if ((await headObject(bucket, key)) !== null) {
-          if (!dryRun) await target.delete(key);
-          result.deleted.push(key);
-          log(`  [del ]  ${bucket}/${key} — ${dryRun ? 'would delete' : 'deleted'} (rowless)`);
-        }
         continue;
       }
       const bucket = target.bucketFor(key);
@@ -341,10 +310,6 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
     }
   }
 
-  if (options.listRemoteDocuments && options.isDocumentReferenced) {
-    await reconcileRemoteDocuments(options, new Set(listing.keys), result, log);
-  }
-
   for (const key of inTarget.filter(isAvatarKey)) {
     if (!isPubliclyReadable(key)) {
       result.avatarsNotPublic.push(key);
@@ -384,9 +349,6 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
   if (result.conflicts.length) line('size conflicts:', `${result.conflicts.length} (left alone)`);
   if (result.unsafe.length) line('skipped, invalid key:', result.unsafe.length);
   if (result.unreferenced.length) line('skipped, deleted doc:', result.unreferenced.length);
-  if (result.deleted.length) {
-    line(`rowless ${dryRun ? 'to delete' : 'deleted'}:`, result.deleted.length);
-  }
   if (result.avatarsNotPublic.length) {
     line(
       'avatars NOT repointed:',
@@ -399,46 +361,6 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
   return result;
 }
 
-/**
- * Removes `handyman-documents/` objects in the bucket that no row references
- * and whose local source is gone (keys still on disk were handled above).
- * A lookup failure fails that key; nothing is deleted on doubt.
- */
-async function reconcileRemoteDocuments(
-  options: IMigrationOptions,
-  localKeys: Set<string>,
-  result: IMigrationResult,
-  log: (line: string) => void,
-): Promise<void> {
-  const { target, dryRun } = options;
-  const cutoff = (options.now ?? ((): Date => new Date()))().getTime() - RECONCILE_GRACE_MS;
-  let remote: Array<{ key: string; lastModified: Date }>;
-  try {
-    remote = await options.listRemoteDocuments!();
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    result.failed.push({ key: `${HANDYMAN_DOCUMENT_PREFIX}/`, error: `reconcile: ${message}` });
-    log(`  [FAIL]  reconcile listing — ${message}`);
-    return;
-  }
-  for (const { key, lastModified } of remote) {
-    if (localKeys.has(key) || !key.startsWith(`${HANDYMAN_DOCUMENT_PREFIX}/`)) continue;
-    if (lastModified.getTime() > cutoff) continue;
-    try {
-      if (await options.isDocumentReferenced!(key)) continue;
-      if (!dryRun) await target.delete(key);
-      result.deleted.push(key);
-      log(
-        `  [del ]  ${target.bucketFor(key)}/${key} — ${dryRun ? 'would delete' : 'deleted'} (rowless, no local file)`,
-      );
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      result.failed.push({ key, error: `reconcile: ${message}` });
-      log(`  [FAIL]  reconcile ${key} — ${message}`);
-    }
-  }
-}
-
 const isNotFound = (error: unknown): boolean => {
   const e = error as { name?: string; $metadata?: { httpStatusCode?: number } };
   return e?.name === 'NotFound' || e?.$metadata?.httpStatusCode === 404;
@@ -447,13 +369,10 @@ const isNotFound = (error: unknown): boolean => {
 async function main(): Promise<number> {
   // A literal `--` (from `pnpm storage:migrate-local -- --dry-run`) is not an argument.
   const args = process.argv.slice(2).filter((arg) => arg !== '--');
-  const known = ['--dry-run', '--only-if-neon', '--reconcile-documents'];
+  const known = ['--dry-run', '--only-if-neon'];
   const unknown = args.filter((arg) => !known.includes(arg));
   if (unknown.length) {
-    console.error(
-      `Unknown argument(s): ${unknown.join(' ')}\n` +
-        'Usage: [--dry-run] [--only-if-neon] [--reconcile-documents]',
-    );
+    console.error(`Unknown argument(s): ${unknown.join(' ')}\nUsage: [--dry-run] [--only-if-neon]`);
     return 2;
   }
   const dryRun = args.includes('--dry-run');
@@ -461,7 +380,6 @@ async function main(): Promise<number> {
   // environment still on another driver has nothing to migrate INTO, so that
   // is a no-op rather than an error.
   const onlyIfNeon = args.includes('--only-if-neon');
-  const reconcile = args.includes('--reconcile-documents');
 
   // The app's own file, with the app's precedence: Nest's ConfigModule reads
   // .env only and never overrides an already-exported variable, and neither
@@ -491,7 +409,7 @@ async function main(): Promise<number> {
   }
 
   const root = resolve(storage.local.root);
-  if (!existsSync(root) && !reconcile) {
+  if (!existsSync(root)) {
     console.log(`Nothing to migrate: ${root} does not exist.`);
     return 0;
   }
@@ -546,30 +464,6 @@ async function main(): Promise<number> {
       avatars: createPrismaAvatarRows(prisma),
       isDocumentReferenced: async (key) =>
         (await prisma.handymanDocument.count({ where: { fileKey: key } })) > 0,
-      listRemoteDocuments: reconcile
-        ? async (): Promise<Array<{ key: string; lastModified: Date }>> => {
-            const bucket = provider.bucketFor(`${HANDYMAN_DOCUMENT_PREFIX}/x`);
-            const found: Array<{ key: string; lastModified: Date }> = [];
-            let token: string | undefined;
-            do {
-              const page = await client.send(
-                new ListObjectsV2Command({
-                  Bucket: bucket,
-                  Prefix: `${HANDYMAN_DOCUMENT_PREFIX}/`,
-                  ContinuationToken: token,
-                }),
-              );
-              for (const object of page.Contents ?? []) {
-                // No timestamp: treat as brand new, so it is never deleted on doubt.
-                if (object.Key) {
-                  found.push({ key: object.Key, lastModified: object.LastModified ?? new Date() });
-                }
-              }
-              token = page.IsTruncated ? page.NextContinuationToken : undefined;
-            } while (token);
-            return found;
-          }
-        : undefined,
     });
 
     const failed = result.failed.length + result.conflicts.length;
