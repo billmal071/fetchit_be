@@ -28,6 +28,9 @@ import {
 import { PaginationDto } from '@/common/dto/pagination.dto';
 import { IPaginatedResult } from '@/common/interfaces';
 import { createPaginationMeta } from '@/common/utils/pagination.util';
+import { resolveSortField } from '@/common/utils/sort.util';
+
+const SORTABLE_FIELDS = ['createdAt', 'updatedAt', 'fullName', 'email', 'city'] as const;
 
 @Injectable()
 export class WaitlistService {
@@ -92,9 +95,14 @@ export class WaitlistService {
       this.waitlistRepository.findAll({
         skip: paginationDto.skip,
         take: limit,
-        orderBy: {
-          [sortBy]: sortOrder.toLowerCase() as 'asc' | 'desc',
-        },
+        orderBy: [
+          {
+            [resolveSortField(sortBy, SORTABLE_FIELDS, 'createdAt')]: sortOrder.toLowerCase() as
+              | 'asc'
+              | 'desc',
+          },
+          { id: 'asc' },
+        ],
       }),
       this.waitlistRepository.count(),
     ]);

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidTrustProxy } from '@/common/utils/trust-proxy.util';
 import { isValidAllowedHostEntry, parseAllowedHosts } from '@/common/utils/push-endpoint.util';
 
 /**
@@ -35,6 +36,26 @@ const baseEnvSchema = z.object({
       message:
         'API_VERSION must not start with "v" — Nest URI versioning adds that prefix itself, ' +
         'so "v1" would serve routes at /api/vv1. Use "1".',
+    }),
+
+  // Which proxy hops Express trusts for X-Forwarded-For. nginx proxies from
+  // 127.0.0.1 (scripts/nginx*.conf), so 'loopback' is right for every
+  // deployed env and without it the rate limiter sees only nginx's address and
+  // puts every client in one bucket. Never 'true': that trusts any hop.
+  // Use 'false' when the app is exposed directly. A hop count must equal the
+  // real number of proxies (1 behind nginx): a larger number trusts
+  // client-supplied X-Forwarded-For entries, letting a client pick its own
+  // rate-limit bucket. Empty is treated as unset.
+  TRUST_PROXY: z
+    .preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+      z.string().default('loopback'),
+    )
+    .pipe(z.string())
+    .refine(isValidTrustProxy, {
+      message:
+        "TRUST_PROXY must be 'false', a hop count, or a comma-separated list of " +
+        "'loopback' / 'linklocal' / 'uniquelocal' / IP / CIDR entries ('true' is not allowed)",
     }),
 
   // Frontend web app (the URL users open in a browser, NOT the API host).

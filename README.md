@@ -136,7 +136,6 @@ pnpm format             # Format with Prettier
 pnpm test               # Run unit tests
 pnpm test:watch         # Run tests in watch mode
 pnpm test:cov           # Run tests with coverage
-pnpm test:e2e           # Run E2E tests
 ```
 
 ## API Endpoints

@@ -23,7 +23,9 @@ import {
  * parser cannot read (comma fractions, the basic form 20261126T10:00:00Z, ordinal and week dates,
  * which @IsISO8601 accepts) would be a permanent, misleading 409. Require what Date can parse.
  */
-function IsParsableInstant(options?: ValidationOptions) {
+function IsParsableInstant(
+  options?: ValidationOptions,
+): (target: object, propertyName: string) => void {
   return (target: object, propertyName: string) =>
     registerDecorator({
       name: 'isParsableInstant',
@@ -45,7 +47,9 @@ function IsParsableInstant(options?: ValidationOptions) {
  * throws (a 500) for exponent forms such as 1e-7. This judges the shortest decimal string
  * instead, the same rule the shared validator applies, so 1e-7 is a plain 400.
  */
-function AtMostTwoDecimals(options?: ValidationOptions) {
+function AtMostTwoDecimals(
+  options?: ValidationOptions,
+): (target: object, propertyName: string) => void {
   return (target: object, propertyName: string) =>
     registerDecorator({
       name: 'atMostTwoDecimals',
@@ -108,11 +112,11 @@ export class ShoppingConfigResponseDto {
   updatedBy: UpdatedByDto | null;
 }
 
-const fee = (description: string) =>
+const fee = (description: string): PropertyDecorator =>
   ApiPropertyOptional({ description, minimum: 0, maximum: MAX_FEE, type: 'integer' });
-const percent = (description: string) =>
+const percent = (description: string): PropertyDecorator =>
   ApiPropertyOptional({ description, minimum: 0, maximum: MAX_PERCENT, type: 'number' });
-const window = (description: string) =>
+const window = (description: string): PropertyDecorator =>
   ApiPropertyOptional({ description, minimum: 1, maximum: MAX_WINDOW_MINUTES, type: 'integer' });
 
 /**

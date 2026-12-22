@@ -508,3 +508,17 @@ describe('PUSH_ALLOWED_HOSTS environment configuration', () => {
     );
   });
 });
+
+describe('TRUST_PROXY environment configuration', () => {
+  it('defaults to loopback when unset', () => {
+    expect(validateEnv({ ...baseEnv }).TRUST_PROXY).toBe('loopback');
+  });
+
+  it('treats an empty value as unset instead of failing boot', () => {
+    expect(validateEnv({ ...baseEnv, TRUST_PROXY: '' }).TRUST_PROXY).toBe('loopback');
+  });
+
+  it('rejects true, which would trust any hop', () => {
+    expect(() => validateEnv({ ...baseEnv, TRUST_PROXY: 'true' })).toThrow(/TRUST_PROXY/);
+  });
+});

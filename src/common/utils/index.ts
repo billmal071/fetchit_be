@@ -3,3 +3,5 @@ export { hashPassword, comparePassword, hashToken, compareToken } from './hash.u
 export { parseCorsOrigins } from './cors.util';
 export { sniffFileType, sanitizeFileName, ALLOWED_UPLOAD_MIME_TYPES } from './file-type.util';
 export type { ISniffedFileType } from './file-type.util';
+export { applyTrustProxy, isValidTrustProxy, parseTrustProxy } from './trust-proxy.util';
+export { resolveSortField } from './sort.util';

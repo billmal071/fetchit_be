@@ -12,6 +12,7 @@ import { PrismaService } from '@/database/prisma.service';
 import { EVENTS } from '@common/constants';
 import { IPaginatedResult } from '@common/interfaces';
 import { createPaginationMeta } from '@common/utils/pagination.util';
+import { resolveSortField } from '@common/utils/sort.util';
 import {
   ResourceNotFoundException,
   ServiceRequestNotOpenException,
@@ -26,6 +27,15 @@ import {
   ServiceRequestCancelledEvent,
 } from '@common/events';
 import { CreateServiceRequestDto, UpdateServiceRequestDto, ServiceRequestQueryDto } from './dto';
+
+const SORTABLE_FIELDS = [
+  'createdAt',
+  'updatedAt',
+  'title',
+  'status',
+  'budgetMin',
+  'budgetMax',
+] as const;
 
 @Injectable()
 export class ServiceRequestsService {
@@ -75,9 +85,15 @@ export class ServiceRequestsService {
         where,
         skip: query.skip,
         take: query.limit,
-        orderBy: query.sortBy
-          ? { [query.sortBy]: query.sortOrder?.toLowerCase() as 'asc' | 'desc' }
-          : { createdAt: 'desc' },
+        orderBy: [
+          query.sortBy
+            ? {
+                [resolveSortField(query.sortBy, SORTABLE_FIELDS, 'createdAt')]:
+                  query.sortOrder?.toLowerCase() as 'asc' | 'desc',
+              }
+            : { createdAt: 'desc' },
+          { id: 'asc' },
+        ],
         include: {
           category: true,
           assignedHandyman: {
