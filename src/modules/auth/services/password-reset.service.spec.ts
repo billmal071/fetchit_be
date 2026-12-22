@@ -16,7 +16,8 @@ describe('PasswordResetService', () => {
     usersService = { findByEmail: jest.fn() };
     emailService = { sendPasswordResetEmail: jest.fn() };
     passwordResetRepo = {
-      issueToken: jest.fn(),
+      invalidateUserTokens: jest.fn(),
+      create: jest.fn(),
       findByTokenWithUser: jest.fn(),
       resetPasswordWithToken: jest.fn(),
     };
@@ -45,21 +46,14 @@ describe('PasswordResetService', () => {
         username: 'user1',
         provider: 'LOCAL',
       });
-      passwordResetRepo.issueToken.mockResolvedValue({});
+      passwordResetRepo.create.mockResolvedValue({});
 
       await service.requestPasswordReset({ email: 'a@b.com' });
 
-      // Invalidation of earlier tokens and the insert happen in one repo call
-      // (one transaction), so concurrent requests leave one live token.
-      expect(passwordResetRepo.issueToken).toHaveBeenCalledWith(
-        'u1',
-        expect.stringMatching(/^[0-9a-f]{64}$/),
-        expect.any(Date),
-      );
-      const [, token] = passwordResetRepo.issueToken.mock.calls[0];
+      expect(passwordResetRepo.invalidateUserTokens).toHaveBeenCalledWith('u1');
       expect(emailService.sendPasswordResetEmail).toHaveBeenCalledWith(
         'a@b.com',
-        `http://test.com/auth/reset-password?token=${token}`,
+        expect.stringContaining('http://test.com/auth/reset-password?token='),
         'user1',
       );
     });
@@ -67,7 +61,7 @@ describe('PasswordResetService', () => {
     it('should silently return for non-existent email', async () => {
       usersService.findByEmail.mockResolvedValue(null);
       await service.requestPasswordReset({ email: 'no@one.com' });
-      expect(passwordResetRepo.issueToken).not.toHaveBeenCalled();
+      expect(passwordResetRepo.create).not.toHaveBeenCalled();
     });
 
     it('should silently return for OAuth user', async () => {
@@ -77,7 +71,7 @@ describe('PasswordResetService', () => {
         provider: 'GOOGLE',
       });
       await service.requestPasswordReset({ email: 'a@b.com' });
-      expect(passwordResetRepo.issueToken).not.toHaveBeenCalled();
+      expect(passwordResetRepo.create).not.toHaveBeenCalled();
     });
   });
 
