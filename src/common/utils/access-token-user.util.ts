@@ -7,9 +7,19 @@ import { EmailNotVerifiedException } from '@/common/exceptions';
  * must apply on top of signature verification. Throws if the token's user must
  * not be served.
  */
+export interface IAccessTokenCheckOptions {
+  /**
+   * Apply the users.tokensValidAfter cutoff. Off unless
+   * AUTH_ENFORCE_TOKEN_CUTOFF=true, so the default path is exactly the
+   * pre-existing user/status/emailVerified check.
+   */
+  enforceTokenCutoff: boolean;
+}
+
 export function assertAccessTokenUserValid(
   user: User | null,
-  payloadIat?: number,
+  payloadIat: number | undefined,
+  { enforceTokenCutoff }: IAccessTokenCheckOptions,
 ): asserts user is User {
   if (!user) {
     throw new UnauthorizedException('User not found');
@@ -21,6 +31,7 @@ export function assertAccessTokenUserValid(
   // issues within the same second as the bump. Tokens issued in that same
   // second therefore survive; that residual window is accepted.
   if (
+    enforceTokenCutoff &&
     user.tokensValidAfter &&
     (payloadIat ?? 0) < Math.floor(user.tokensValidAfter.getTime() / 1000)
   ) {

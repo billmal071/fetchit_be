@@ -24,6 +24,11 @@ export interface IJwtConfig {
   expiresIn: string;
   refreshSecret: string | undefined;
   refreshExpiresIn: string;
+  /**
+   * Dark-launch switch for the access-token cutoff (users.tokensValidAfter)
+   * and the websocket handshake account checks. Default false.
+   */
+  enforceTokenCutoff?: boolean;
 }
 
 export interface IRedisConfig {
@@ -94,6 +99,7 @@ export default (): IConfiguration => ({
     expiresIn: process.env.JWT_EXPIRES_IN || '15m',
     refreshSecret: process.env.JWT_REFRESH_SECRET,
     refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
+    enforceTokenCutoff: process.env.AUTH_ENFORCE_TOKEN_CUTOFF === 'true',
   },
   redis: {
     host: process.env.REDIS_HOST || 'localhost',

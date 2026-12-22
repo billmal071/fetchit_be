@@ -77,6 +77,17 @@ const baseEnvSchema = z.object({
     .string()
     .min(32, { message: 'JWT_REFRESH_SECRET must be at least 32 characters' }),
   JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
+  // Dark launch of the access-token cutoff. When 'true', JwtStrategy rejects
+  // access tokens issued before users.tokens_valid_after, and the websocket
+  // gateway loads the user at handshake and applies the same account checks
+  // as JwtStrategy (fails closed if that lookup errors). Off by default:
+  // HTTP auth and websocket handshakes then behave exactly as before.
+  // Strictly 'true' / 'false' so a typo fails boot instead of silently
+  // leaving enforcement off. Empty is treated as unset (off).
+  AUTH_ENFORCE_TOKEN_CUTOFF: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.enum(['true', 'false']).default('false'),
+  ),
 
   // Redis
   REDIS_HOST: z.string().default('localhost'),

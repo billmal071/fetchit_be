@@ -522,3 +522,47 @@ describe('TRUST_PROXY environment configuration', () => {
     expect(() => validateEnv({ ...baseEnv, TRUST_PROXY: 'true' })).toThrow(/TRUST_PROXY/);
   });
 });
+
+describe('AUTH_ENFORCE_TOKEN_CUTOFF (dark launch)', () => {
+  const withEnv = <T>(env: Record<string, string | undefined>, fn: () => T): T => {
+    const saved = { ...process.env };
+    Object.assign(process.env, env);
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key];
+    }
+    try {
+      return fn();
+    } finally {
+      process.env = saved;
+    }
+  };
+
+  it('defaults to off', () => {
+    expect(validateEnv({ ...baseEnv }).AUTH_ENFORCE_TOKEN_CUTOFF).toBe('false');
+    expect(
+      withEnv({ AUTH_ENFORCE_TOKEN_CUTOFF: undefined }, () => configuration().jwt)
+        .enforceTokenCutoff,
+    ).toBe(false);
+  });
+
+  it('keeps an explicit true instead of stripping it, and maps it to the jwt config', () => {
+    expect(
+      validateEnv({ ...baseEnv, AUTH_ENFORCE_TOKEN_CUTOFF: 'true' }).AUTH_ENFORCE_TOKEN_CUTOFF,
+    ).toBe('true');
+    expect(
+      withEnv({ AUTH_ENFORCE_TOKEN_CUTOFF: 'true' }, () => configuration().jwt).enforceTokenCutoff,
+    ).toBe(true);
+  });
+
+  it('treats an empty value as unset (off) instead of failing boot', () => {
+    expect(
+      validateEnv({ ...baseEnv, AUTH_ENFORCE_TOKEN_CUTOFF: '' }).AUTH_ENFORCE_TOKEN_CUTOFF,
+    ).toBe('false');
+  });
+
+  it.each(['1', 'yes', 'TRUE'])('rejects %p rather than silently leaving it off', (value) => {
+    expect(() => validateEnv({ ...baseEnv, AUTH_ENFORCE_TOKEN_CUTOFF: value })).toThrow(
+      /AUTH_ENFORCE_TOKEN_CUTOFF/,
+    );
+  });
+});

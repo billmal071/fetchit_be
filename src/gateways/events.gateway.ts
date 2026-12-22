@@ -62,27 +62,14 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
         secret: jwtConfig?.secret,
       });
 
-      // Signature alone is not enough: apply the same account checks as
-      // JwtStrategy (status, emailVerified, tokensValidAfter).
-      let user: Awaited<ReturnType<UsersService['findById']>>;
-      try {
-        user = await this.usersService.findById(payload.sub);
-      } catch (lookupError) {
-        // Fail closed, but report an infrastructure failure as such instead
-        // of as an invalid token. Clients can reconnect once reads recover.
-        this.logger.error(
-          `Client ${client.id} rejected: user lookup failed`,
-          lookupError instanceof Error ? lookupError.stack : String(lookupError),
-        );
-        client.disconnect();
-        return;
-      }
-      assertAccessTokenUserValid(user, payload.iat);
-
-      // The socket may have closed during the lookup; handleDisconnect has
-      // already run, so registering it now would leak the entry and room.
-      if (!client.connected) {
-        return;
+      // Dark launch: unless AUTH_ENFORCE_TOKEN_CUTOFF=true the handshake is
+      // signature-only, exactly as before — no user lookup, so a database
+      // outage cannot reject a websocket connection.
+      if (jwtConfig?.enforceTokenCutoff === true) {
+        const admitted = await this.checkAccount(client, payload);
+        if (!admitted) {
+          return;
+        }
       }
 
       client.userId = payload.sub;
@@ -96,6 +83,35 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       this.logger.warn(`Client connection failed: ${client.id} - Invalid token`);
       client.disconnect();
     }
+  }
+
+  /**
+   * Enforced mode only: apply JwtStrategy's account checks (exists, verified,
+   * ACTIVE, tokensValidAfter). Returns false when the socket must not be
+   * registered. Throws (caught by handleConnection) on an invalid account.
+   */
+  private async checkAccount(
+    client: IAuthenticatedSocket,
+    payload: { sub: string; iat?: number },
+  ): Promise<boolean> {
+    let user: Awaited<ReturnType<UsersService['findById']>>;
+    try {
+      user = await this.usersService.findById(payload.sub);
+    } catch (lookupError) {
+      // Fail closed, but report an infrastructure failure as such instead
+      // of as an invalid token. Clients can reconnect once reads recover.
+      this.logger.error(
+        `Client ${client.id} rejected: user lookup failed`,
+        lookupError instanceof Error ? lookupError.stack : String(lookupError),
+      );
+      client.disconnect();
+      return false;
+    }
+    assertAccessTokenUserValid(user, payload.iat, { enforceTokenCutoff: true });
+
+    // The socket may have closed during the lookup; handleDisconnect has
+    // already run, so registering it now would leak the entry and room.
+    return client.connected;
   }
 
   handleDisconnect(client: IAuthenticatedSocket): void {
