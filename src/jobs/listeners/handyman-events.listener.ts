@@ -46,12 +46,14 @@ export class HandymanEventsListener {
   async handleHandymanRejected(event: HandymanRejectedEvent): Promise<void> {
     try {
       // Deliver from the committed state: if the profile has moved on since
-      // this rejection (the handyman replaced the document and resubmitted, or
-      // it was rejected again with another reason), this notice is stale.
+      // this rejection (the handyman resubmitted, whether or not that later
+      // submission was rejected in turn), this notice is stale. Compared by
+      // submission, not `updatedAt`: editing the profile while REJECTED (e.g.
+      // the bio) is not a resubmission and must not suppress the notice.
       const current = await this.profileRepo.findById(event.handymanProfileId);
       if (
         current?.verificationStatus !== VerificationStatus.REJECTED ||
-        current.updatedAt.getTime() !== event.rejectedVersion.getTime()
+        (current.submittedAt?.getTime() ?? null) !== (event.submittedAt?.getTime() ?? null)
       ) {
         this.logger.log(
           `Skipping stale rejection notice for handyman profile ${event.handymanProfileId}`,

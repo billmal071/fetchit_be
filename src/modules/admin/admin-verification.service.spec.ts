@@ -66,7 +66,8 @@ describe('AdminVerificationService', () => {
 
     mockDocumentRepo = {
       findById: jest.fn(),
-      findByProfileId: jest.fn(),
+      // Default: no other documents on the profile.
+      findByProfileId: jest.fn().mockResolvedValue([]),
       update: jest.fn(),
     };
 
@@ -423,6 +424,7 @@ describe('AdminVerificationService', () => {
       const rejectedProfile = {
         ...mockProfile,
         verificationStatus: VerificationStatus.REJECTED,
+        submittedAt: new Date('2026-01-10T09:00:00.000Z'),
         updatedAt: new Date(mockProfile.updatedAt.getTime() + 1000),
       };
       const dto = { reason: 'Documents are unclear' };
@@ -459,8 +461,8 @@ describe('AdminVerificationService', () => {
           email: mockUser.email,
           username: mockUser.username,
           reason: dto.reason,
-          // The committed version, so a notice delivered after a resubmit is withheld.
-          rejectedVersion: rejectedProfile.updatedAt,
+          // The submission decided, so a notice delivered after a resubmit is withheld.
+          submittedAt: rejectedProfile.submittedAt,
         }),
       );
     });
@@ -651,6 +653,7 @@ describe('AdminVerificationService', () => {
         const committed = {
           ...mockProfile,
           verificationStatus: VerificationStatus.REJECTED,
+          submittedAt: new Date('2026-01-10T09:00:00.000Z'),
           updatedAt: new Date(mockProfile.updatedAt.getTime() + 1000),
         };
         mockDocumentRepo.findById.mockResolvedValue(mockDocument);
@@ -678,7 +681,7 @@ describe('AdminVerificationService', () => {
           expect.objectContaining({
             handymanProfileId: profileId,
             reason: 'Unreadable',
-            rejectedVersion: committed.updatedAt,
+            submittedAt: committed.submittedAt,
           }),
         );
         expect(mockAuditService.log).toHaveBeenCalledWith(
@@ -765,6 +768,47 @@ describe('AdminVerificationService', () => {
         expect(mockDocumentRepo.update).not.toHaveBeenCalled();
         expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
         expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+      });
+
+      it.each(['APPROVED', 'PENDING'])(
+        'keeps the profile under review while another %s document of that type remains',
+        async (otherStatus) => {
+          mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+          mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
+          mockProfileRepo.findById.mockResolvedValue(mockProfile);
+          mockDocumentRepo.findByProfileId.mockResolvedValue([
+            rejectedDoc('GOVERNMENT_ID'),
+            { ...mockDocument, id: 'doc-2', status: otherStatus },
+          ]);
+
+          await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
+
+          // Read under the lock, in the same transaction as the update.
+          expect(mockDocumentRepo.findByProfileId).toHaveBeenCalledWith(profileId, mockTx);
+          expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+          expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+        },
+      );
+
+      it('rejects the profile when the other documents of that type are rejected or of another type', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
+        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+        mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+        mockDocumentRepo.findByProfileId.mockResolvedValue([
+          rejectedDoc('GOVERNMENT_ID'),
+          { ...rejectedDoc('GOVERNMENT_ID'), id: 'doc-2' },
+          { ...mockDocument, id: 'doc-3', type: 'SELFIE', status: 'APPROVED' },
+        ]);
+
+        await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
+
+        expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledTimes(1);
+        expect(mockEventEmitter.emit).toHaveBeenCalledWith(
+          EVENTS.HANDYMAN_REJECTED,
+          expect.anything(),
+        );
       });
 
       it('leaves the profile alone for an optional document', async () => {

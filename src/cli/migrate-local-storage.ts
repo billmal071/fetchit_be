@@ -249,9 +249,17 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
         // An earlier run's post-upload undo may have failed, leaving the object
         // in remote storage for a deleted document: remove it rather than skip
         // past it forever. Deleting an absent key is a no-op.
-        if (!dryRun) await target.delete(key);
-        result.unreferenced.push(key);
-        log(`  [skip]  ${key} — no handyman_documents row references it (deleted); not copied`);
+        if (dryRun) {
+          result.unreferenced.push(key);
+          log(
+            `  [would delete]  ${key} — no handyman_documents row references it (deleted); ` +
+              'not copied, and the live run would delete it from remote storage',
+          );
+        } else {
+          await target.delete(key);
+          result.unreferenced.push(key);
+          log(`  [skip]  ${key} — no handyman_documents row references it (deleted); not copied`);
+        }
         continue;
       }
       const bucket = target.bucketFor(key);
