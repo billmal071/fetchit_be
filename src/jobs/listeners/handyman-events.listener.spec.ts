@@ -5,18 +5,22 @@ import type { EmailService } from '../services';
 import type { IHandymanProfileRepository } from '@/database/repositories';
 
 describe('HandymanEventsListener rejection notice', () => {
-  const rejectedAt = new Date('2026-01-15T10:30:00.000Z');
+  const submittedAt = new Date('2026-01-15T10:30:00.000Z');
   const event = new HandymanRejectedEvent(
     'u1',
     'p1',
     'h@example.com',
     'han',
     'blurry ID',
-    rejectedAt,
+    submittedAt,
   );
 
   const setup = (
-    current: { verificationStatus: VerificationStatus; updatedAt: Date } | null,
+    current: {
+      verificationStatus: VerificationStatus;
+      submittedAt: Date | null;
+      updatedAt?: Date;
+    } | null,
   ): { sendEmail: jest.Mock; listener: HandymanEventsListener } => {
     const sendEmail = jest.fn().mockResolvedValue(undefined);
     const profileRepo = { findById: jest.fn().mockResolvedValue(current) };
@@ -27,29 +31,49 @@ describe('HandymanEventsListener rejection notice', () => {
     return { sendEmail, listener };
   };
 
-  it('sends the notice while the profile is still at the rejected version', async () => {
+  it('sends the notice while the profile is still rejected for that submission', async () => {
     const { sendEmail, listener } = setup({
       verificationStatus: VerificationStatus.REJECTED,
-      updatedAt: new Date(rejectedAt.getTime()),
+      submittedAt: new Date(submittedAt.getTime()),
     });
     await listener.handleHandymanRejected(event);
     expect(sendEmail).toHaveBeenCalledTimes(1);
     expect(sendEmail.mock.calls[0][0].context.message).toContain('blurry ID');
   });
 
+  it('still sends it after an unrelated profile edit (updatedAt moved, same submission)', async () => {
+    const { sendEmail, listener } = setup({
+      verificationStatus: VerificationStatus.REJECTED,
+      submittedAt: new Date(submittedAt.getTime()),
+      updatedAt: new Date(submittedAt.getTime() + 120_000),
+    });
+    await listener.handleHandymanRejected(event);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends it for a submission made before submittedAt existed (both null)', async () => {
+    const { sendEmail, listener } = setup({
+      verificationStatus: VerificationStatus.REJECTED,
+      submittedAt: null,
+    });
+    const legacy = new HandymanRejectedEvent('u1', 'p1', 'h@example.com', 'han', 'blurry ID', null);
+    await listener.handleHandymanRejected(legacy);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
   it('withholds it once the handyman has resubmitted', async () => {
     const { sendEmail, listener } = setup({
       verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED,
-      updatedAt: new Date(rejectedAt.getTime() + 60_000),
+      submittedAt: new Date(submittedAt.getTime() + 60_000),
     });
     await listener.handleHandymanRejected(event);
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
-  it('withholds it when a later rejection superseded this one', async () => {
+  it('withholds it when a later submission was rejected in turn', async () => {
     const { sendEmail, listener } = setup({
       verificationStatus: VerificationStatus.REJECTED,
-      updatedAt: new Date(rejectedAt.getTime() + 60_000),
+      submittedAt: new Date(submittedAt.getTime() + 60_000),
     });
     await listener.handleHandymanRejected(event);
     expect(sendEmail).not.toHaveBeenCalled();

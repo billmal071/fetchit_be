@@ -161,9 +161,17 @@ describe('migrateLocalStorage', () => {
     expect((await live.result).unreferenced).toEqual([key]);
     expect(live.buckets.get(PRIVATE)?.has(key)).toBe(false);
 
-    const dry = run({ isDocumentReferenced: async () => false, dryRun: true, buckets: seed() });
+    const lines: string[] = [];
+    const dry = run({
+      isDocumentReferenced: async () => false,
+      dryRun: true,
+      buckets: seed(),
+      log: (line) => lines.push(line),
+    });
     expect((await dry.result).unreferenced).toEqual([key]);
     expect(dry.buckets.get(PRIVATE)?.has(key)).toBe(true);
+    // The dry run says what the live run would do to remote storage.
+    expect(lines.some((l) => l.includes('[would delete]') && l.includes(key))).toBe(true);
   });
 
   it('reports a failed orphan delete as failed without aborting the run', async () => {

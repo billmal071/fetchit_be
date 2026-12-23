@@ -200,7 +200,7 @@ export class AdminVerificationService {
         user.email,
         user.username,
         dto.reason,
-        decided.updatedAt,
+        decided.submittedAt,
       ),
     );
     await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_REJECT, profileId, {
@@ -396,17 +396,20 @@ export class AdminVerificationService {
         tx,
       );
 
-      let rejection: { userId: string; reason: string; version: Date } | null = null;
+      let rejection: { userId: string; reason: string; submittedAt: Date | null } | null = null;
       if (
         dto.status === DocumentStatus.REJECTED &&
         REQUIRED_HANDYMAN_DOCUMENT_TYPES.includes(updated.type) &&
-        profile.verificationStatus === VerificationStatus.DOCUMENTS_SUBMITTED
+        profile.verificationStatus === VerificationStatus.DOCUMENTS_SUBMITTED &&
+        !(await this.hasOtherUsableDocument(profileId, docId, updated.type, tx))
       ) {
         // Rejecting a required document while the profile is under review would
         // strand the handyman (approval needs every required document approved
         // and documents are locked for them until the profile leaves
         // DOCUMENTS_SUBMITTED), so the profile goes back to REJECTED with the
-        // document's reason. Optional documents (PROOF_OF_ADDRESS) don't.
+        // document's reason. Optional documents (PROOF_OF_ADDRESS) don't, nor
+        // does a required one while another approved or pending document of
+        // the same type remains: approval is still reachable through it.
         const reason = updated.rejectionReason ?? `${updated.type} was rejected`;
         const moved = await this.profileRepo.transitionVerificationStatus(
           profileId,
@@ -422,10 +425,10 @@ export class AdminVerificationService {
           // document must never be committed without the profile transition.
           throw new StaleVerificationSubmissionException();
         }
-        // The version this rejection committed, so the notice can be withheld
+        // The submission this rejection decided, so the notice can be withheld
         // if the handyman has already resubmitted by the time it is delivered.
         const rejected = await this.reloadProfile(profileId, tx);
-        rejection = { userId: profile.userId, reason, version: rejected.updatedAt };
+        rejection = { userId: profile.userId, reason, submittedAt: rejected.submittedAt };
       }
       return { updated, rejection };
     });
@@ -463,7 +466,7 @@ export class AdminVerificationService {
             user.email,
             user.username,
             rejection.reason,
-            rejection.version,
+            rejection.submittedAt,
           ),
         );
       } catch (error) {
@@ -478,6 +481,22 @@ export class AdminVerificationService {
     const fileUrl = await this.storage.getSignedUrl(fileKey, CACHE_TTL.FIVE_MINUTES);
 
     return { ...rest, fileUrl };
+  }
+
+  /**
+   * Whether the profile still has a non-rejected document of `type` besides
+   * `docId`. Read with the caller's transaction, under the per-profile lock.
+   */
+  private async hasOtherUsableDocument(
+    profileId: string,
+    docId: string,
+    type: HandymanDocument['type'],
+    tx: Prisma.TransactionClient,
+  ): Promise<boolean> {
+    const documents = await this.documentRepo.findByProfileId(profileId, tx);
+    return documents.some(
+      (d) => d.id !== docId && d.type === type && d.status !== DocumentStatus.REJECTED,
+    );
   }
 
   private async logDocumentAccess(adminUserId: string, documentId: string): Promise<void> {
