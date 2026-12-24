@@ -32,7 +32,13 @@
  *
  * Deleted KYC documents are not resurrected: a `handyman-documents/` key with
  * no handyman_documents row is skipped (and removed from Neon if an earlier
- * run left it there).
+ * run left it there). The app's own document delete removes only the row, never
+ * the stored object, so this cleanup is driven entirely by the local file: a
+ * document deleted after a run's last reference check for its key (a fresh
+ * upload's post-upload re-check, or the only check for a key already in Neon)
+ * leaves its object in Neon, and only a later run that still finds the local
+ * file removes it. A reference lookup that throws after the upload leaves the
+ * uploaded object in place (reported as failed); a successful rerun resolves it.
  *
  * Avatars need more than a copy. `users.avatar` stores the full URL the old
  * driver handed out, not the key, so after copying `avatars/<...>` the rows
@@ -46,7 +52,9 @@
  * signed on read. Receipts have no server-side model to update.
  *
  * The local files are NOT deleted. Remove them by hand once the app is
- * verified against Neon.
+ * verified against Neon — but deleting a local file also ends this tool's
+ * cleanup of that key, so a KYC document deleted after the last run keeps its
+ * object in Neon until removed some other way.
  */
 /* eslint-disable no-console -- standalone CLI: stdout is its interface */
 import { existsSync, promises as fs } from 'fs';
@@ -143,12 +151,14 @@ export interface IMigrationOptions {
   /** Whether getUrl(key) resolves without a signature. */
   isPubliclyReadable(key: string): boolean;
   /**
-   * Whether a handyman_documents row still references `key`. A KYC document
-   * the handyman deleted is removed from the database (and from the active
-   * storage backend) but its file may still sit on the local disk; copying it
-   * would resurrect a deleted identity document in Neon. Keys under
-   * `handyman-documents/` with no row are skipped. If the lookup throws, the key
-   * is reported as failed and NOT copied (fail safe).
+   * Whether a handyman_documents row still references `key`. Deleting a KYC
+   * document in the app removes only its row; its file may still sit on the
+   * local disk, and copying it would resurrect a deleted identity document in
+   * Neon. Keys under `handyman-documents/` with no row are skipped. If the
+   * lookup before the upload throws, the key is reported as failed and NOT
+   * copied (fail safe). If the re-check after the upload throws, the key is
+   * reported as failed but the uploaded object stays in Neon (deleting it could
+   * remove a live document); a successful rerun resolves its status.
    */
   isDocumentReferenced?(key: string): Promise<boolean>;
   dryRun: boolean;
@@ -300,10 +310,12 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
 
       if (!dryRun) {
         await target.upload({ key, body, contentType });
-        // The row can be deleted (and the app's own storage delete run) between
-        // the lookup above and this upload, which would put the object back.
-        // Deletion commits the row before touching storage, so a re-check after
-        // the upload sees it: if the row is gone, take the object out again.
+        // The row can be deleted between the lookup above and this upload, which
+        // would leave a deleted document's object in Neon. A re-check after the
+        // upload catches a deletion that committed before it: if the row is
+        // gone, take the object out again. It does NOT catch a deletion after
+        // the re-check — the app removes only the row, so that object stays in
+        // Neon until a later run that still has the local file removes it.
         if (
           options.isDocumentReferenced &&
           isDocument &&
@@ -486,7 +498,9 @@ async function main(): Promise<number> {
     const failed = result.failed.length + result.conflicts.length;
     if (failed === 0 && !dryRun) {
       console.log(
-        `\nDone. Local files under ${root} were left in place; delete them once the app is verified.`,
+        `\nDone. Local files under ${root} were left in place; delete them once the app is verified ` +
+          '(a KYC document deleted after this run keeps its Neon object; only a rerun that still ' +
+          'finds its local file removes it).',
       );
     }
     return failed === 0 ? 0 : 1;

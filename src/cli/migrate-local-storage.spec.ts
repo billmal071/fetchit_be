@@ -219,6 +219,23 @@ describe('migrateLocalStorage', () => {
     expect(buckets.size).toBe(0);
   });
 
+  it('reports a failed post-upload re-check as failed and keeps the uploaded object', async () => {
+    const key = 'handyman-documents/p1/selfie/y.png';
+    put(key, PNG);
+    let lookups = 0;
+    const { result, buckets } = run({
+      // The row may still exist, so an unknown re-check must not delete the object.
+      isDocumentReferenced: async () => {
+        if (++lookups === 1) return true;
+        throw new Error('db down');
+      },
+    });
+    const r = await result;
+    expect(r.failed).toEqual([{ key, error: 'db down' }]);
+    expect(r.copied).toEqual([]);
+    expect(buckets.get(PRIVATE)?.has(key)).toBe(true);
+  });
+
   it('copies each key to the bucket the provider routes it to, with a sniffed content type', async () => {
     put('avatars/u1/a.png', PNG);
     put('handyman-documents/p1/government_id/d.pdf', PDF);
