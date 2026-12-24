@@ -1,7 +1,8 @@
 import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { ReviewDocumentDto } from './review-document.dto';
+import { DECORATORS } from '@nestjs/swagger/dist/constants';
+import { ReviewDocumentDto, ReviewedDocumentResponseDto } from './review-document.dto';
 
 const RV = '2026-01-15T10:30:00.000Z';
 const check = (body: object): Promise<unknown[]> =>
@@ -45,5 +46,22 @@ describe('ReviewDocumentDto', () => {
     expect(
       await check({ status: 'APPROVED', reviewedUpdatedAt: '2026-01-15T11:30:00.000+01:00' }),
     ).toHaveLength(0);
+  });
+});
+
+describe('ReviewedDocumentResponseDto', () => {
+  it('documents profileUpdatedAt in the OpenAPI schema, alongside the document fields', () => {
+    const props: string[] = Reflect.getMetadata(
+      DECORATORS.API_MODEL_PROPERTIES_ARRAY,
+      ReviewedDocumentResponseDto.prototype,
+    );
+    expect(props).toEqual(expect.arrayContaining([':profileUpdatedAt', ':fileUrl', ':status']));
+    expect(
+      Reflect.getMetadata(
+        DECORATORS.API_MODEL_PROPERTIES,
+        ReviewedDocumentResponseDto.prototype,
+        'profileUpdatedAt',
+      ),
+    ).toEqual(expect.objectContaining({ type: String, format: 'date-time' }));
   });
 });

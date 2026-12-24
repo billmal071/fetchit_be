@@ -2,6 +2,7 @@ import { IsIn, IsString, IsNotEmpty, ValidateIf } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { DocumentStatus } from '@prisma/client';
+import { HandymanDocumentResponseDto } from '@modules/handyman/dto';
 import { IsReviewedUpdatedAt, REVIEWED_UPDATED_AT_DESCRIPTION } from './approve-handyman.dto';
 
 export class ReviewDocumentDto {
@@ -31,4 +32,16 @@ export class ReviewDocumentDto {
   })
   @IsReviewedUpdatedAt()
   reviewedUpdatedAt?: string;
+}
+
+/** Response of a document review: the reviewed document plus the profile's new version. */
+export class ReviewedDocumentResponseDto extends HandymanDocumentResponseDto {
+  @ApiProperty({
+    type: String,
+    format: 'date-time',
+    description:
+      "The profile's version after this review. Send it as `reviewedUpdatedAt` on the next " +
+      'review or decision for this profile.',
+  })
+  profileUpdatedAt: Date;
 }

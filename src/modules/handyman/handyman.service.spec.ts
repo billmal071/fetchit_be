@@ -93,6 +93,7 @@ describe('HandymanService', () => {
       findById: jest.fn(),
       findByProfileId: jest.fn(),
       count: jest.fn(),
+      countByFileKey: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
@@ -647,20 +648,26 @@ describe('HandymanService', () => {
 
     it('keeps the stored object when the row did commit (a row references the key)', async () => {
       failCommit();
-      mockDocumentRepo.count.mockResolvedValue(1);
+      mockDocumentRepo.countByFileKey.mockResolvedValue(1);
 
       await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
         'connection dropped during commit',
       );
       const uploaded = mockStorage.upload.mock.calls[0][0];
-      // Checked outside the failed transaction (no tx argument), by file key.
-      expect(mockDocumentRepo.count).toHaveBeenCalledWith({ fileKey: uploaded.key });
+      // Checked by file key in a fresh transaction under the same profile lock, so
+      // a COMMIT still in flight on the server is waited for, not raced.
+      expect(mockPrisma.withProfileLock).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.withProfileLock).toHaveBeenLastCalledWith(
+        mockProfile.id,
+        expect.any(Function),
+      );
+      expect(mockDocumentRepo.countByFileKey).toHaveBeenCalledWith(uploaded.key, mockTx);
       expect(mockStorage.delete).not.toHaveBeenCalled();
     });
 
     it('deletes the stored object when no row references it (the commit did not land)', async () => {
       failCommit();
-      mockDocumentRepo.count.mockResolvedValue(0);
+      mockDocumentRepo.countByFileKey.mockResolvedValue(0);
 
       await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
         'connection dropped during commit',
@@ -671,7 +678,7 @@ describe('HandymanService', () => {
 
     it('still surfaces the commit error when that delete fails (best-effort)', async () => {
       failCommit();
-      mockDocumentRepo.count.mockResolvedValue(0);
+      mockDocumentRepo.countByFileKey.mockResolvedValue(0);
       mockStorage.delete.mockRejectedValue(new Error('storage down'));
 
       await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
@@ -680,9 +687,20 @@ describe('HandymanService', () => {
       expect(mockStorage.delete).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps the stored object when the profile lock for the row check cannot be taken', async () => {
+      failCommit();
+      mockPrisma.withProfileLock.mockRejectedValueOnce(new Error('lock timeout'));
+
+      await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
+        'connection dropped during commit',
+      );
+      expect(mockDocumentRepo.countByFileKey).not.toHaveBeenCalled();
+      expect(mockStorage.delete).not.toHaveBeenCalled();
+    });
+
     it('keeps the stored object when the row check itself fails', async () => {
       failCommit();
-      mockDocumentRepo.count.mockRejectedValue(new Error('db still down'));
+      mockDocumentRepo.countByFileKey.mockRejectedValue(new Error('db still down'));
 
       await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
         'connection dropped during commit',

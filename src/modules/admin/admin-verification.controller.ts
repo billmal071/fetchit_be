@@ -3,11 +3,16 @@ import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam } from '@nestjs/swagger'
 import { UserRole } from '@prisma/client';
 import type { HandymanProfile } from '@prisma/client';
 import { AdminVerificationService } from './admin-verification.service';
-import { ApproveHandymanDto, RejectHandymanDto, ReviewDocumentDto } from './dto';
+import {
+  ApproveHandymanDto,
+  RejectHandymanDto,
+  ReviewDocumentDto,
+  ReviewedDocumentResponseDto,
+} from './dto';
 import { Roles } from '@common/decorators/roles.decorator';
 import { CurrentUser } from '@common/decorators/current-user.decorator';
 import { ApiSuccessResponse, ApiPaginatedResponse, ApiErrorResponses } from '@/common/decorators';
-import { HandymanProfileResponseDto, HandymanDocumentResponseDto } from '@modules/handyman/dto';
+import { HandymanProfileResponseDto } from '@modules/handyman/dto';
 import { PaginationDto } from '@common/dto/pagination.dto';
 import { IRequestUser } from '@common/interfaces';
 import type { IMeta, IDocumentWithSignedUrl } from '@common/interfaces';
@@ -117,7 +122,7 @@ export class AdminVerificationController {
   })
   @ApiParam({ name: 'id', description: 'Handyman profile UUID' })
   @ApiParam({ name: 'docId', description: 'Document UUID' })
-  @ApiSuccessResponse(HandymanDocumentResponseDto)
+  @ApiSuccessResponse(ReviewedDocumentResponseDto)
   @ApiErrorResponses()
   async reviewDocument(
     @Param('id') id: string,

@@ -45,6 +45,10 @@ export class HandymanDocumentRepository implements IHandymanDocumentRepository {
     return this.prisma.handymanDocument.count({ where });
   }
 
+  async countByFileKey(fileKey: string, tx?: Prisma.TransactionClient): Promise<number> {
+    return (tx ?? this.prisma).handymanDocument.count({ where: { fileKey } });
+  }
+
   async update(
     id: string,
     data: Prisma.HandymanDocumentUpdateInput,
