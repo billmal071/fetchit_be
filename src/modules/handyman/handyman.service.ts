@@ -360,12 +360,10 @@ export class HandymanService {
     } catch (error) {
       if (insertReturned) {
         // The insert ran and the failure came from the COMMIT itself (dropped
-        // connection, timeout): the row may well have committed. Deleting the
-        // object could leave a committed row pointing at a missing file, so keep
-        // it. Worst case is an orphan object, which is logged for reconciliation.
-        this.logger.error(
-          `Commit outcome unknown for document upload; keeping stored object ${stored.key}: ${error}`,
-        );
+        // connection, timeout): the row may or may not have committed. Ask the
+        // database (outside the failed transaction): delete the object only
+        // when no row references it.
+        await this.cleanupIfUnreferenced(stored.key, error);
       } else {
         // Rolled back for certain, so the object just stored is an orphan.
         await this.cleanupStoredObject(stored.key);
@@ -445,6 +443,32 @@ export class HandymanService {
    * committed. On timeout or error the object is logged as an orphan and the
    * request carries on.
    */
+  /**
+   * After a failed commit of unknown outcome: delete the stored object only if
+   * no handyman_documents row references it. If a row exists, or the check
+   * itself fails, keep it — deleting could leave a committed row pointing at a
+   * missing file; the worst case of keeping is an orphan object, logged here.
+   */
+  private async cleanupIfUnreferenced(key: string, cause: unknown): Promise<void> {
+    let referenced: boolean;
+    try {
+      referenced = (await this.documentRepo.count({ fileKey: key })) > 0;
+    } catch (error) {
+      this.logger.error(
+        `Commit outcome unknown for document upload (${cause}) and the row check failed ` +
+          `(${error}); keeping stored object ${key}`,
+      );
+      return;
+    }
+    if (referenced) {
+      this.logger.warn(
+        `Document upload reported a failed commit (${cause}) but its row exists; keeping ${key}`,
+      );
+      return;
+    }
+    await this.cleanupStoredObject(key);
+  }
+
   private async cleanupStoredObject(key: string): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
     const timedOut = new Promise<'timeout'>((resolve) => {
@@ -494,8 +518,9 @@ export class HandymanService {
         );
       }
 
-      // A rejected document does not count: after a rejection the handyman has
-      // to replace it, not resubmit the same file.
+      // Per required type: each needs at least one document that has not been
+      // rejected. A rejected document only blocks when it is the last one of
+      // its type; then the handyman uploads a new one (not resubmits the file).
       const documents = await this.documentRepo.findByProfileId(profile.id, tx);
       const present = new Set(
         documents.filter((d) => d.status !== DocumentStatus.REJECTED).map((d) => d.type),
@@ -503,7 +528,9 @@ export class HandymanService {
       const missing = REQUIRED_HANDYMAN_DOCUMENT_TYPES.filter((type) => !present.has(type));
       if (missing.length) {
         throw new BadRequestException(
-          `Missing required documents: ${missing.join(', ')}. Rejected documents must be replaced.`,
+          `Missing required documents: ${missing.join(', ')}. Each required document type ` +
+            'needs at least one document that has not been rejected; upload a new one for ' +
+            'each type listed.',
         );
       }
 

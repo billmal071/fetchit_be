@@ -92,6 +92,7 @@ describe('HandymanService', () => {
     mockDocumentRepo = {
       findById: jest.fn(),
       findByProfileId: jest.fn(),
+      count: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
@@ -632,7 +633,7 @@ describe('HandymanService', () => {
   describe('uploadDocumentFile commit outcome', () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
-    it('keeps the stored object when the failure comes after the insert ran (commit outcome unknown)', async () => {
+    const failCommit = (): void => {
       mockProfileRepo.findByUserId.mockResolvedValue(mockProfile);
       mockProfileRepo.findById.mockResolvedValue(mockProfile);
       mockDocumentRepo.create.mockResolvedValue(mockDocument);
@@ -642,6 +643,46 @@ describe('HandymanService', () => {
           throw new Error('connection dropped during commit');
         },
       );
+    };
+
+    it('keeps the stored object when the row did commit (a row references the key)', async () => {
+      failCommit();
+      mockDocumentRepo.count.mockResolvedValue(1);
+
+      await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
+        'connection dropped during commit',
+      );
+      const uploaded = mockStorage.upload.mock.calls[0][0];
+      // Checked outside the failed transaction (no tx argument), by file key.
+      expect(mockDocumentRepo.count).toHaveBeenCalledWith({ fileKey: uploaded.key });
+      expect(mockStorage.delete).not.toHaveBeenCalled();
+    });
+
+    it('deletes the stored object when no row references it (the commit did not land)', async () => {
+      failCommit();
+      mockDocumentRepo.count.mockResolvedValue(0);
+
+      await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
+        'connection dropped during commit',
+      );
+      const uploaded = mockStorage.upload.mock.calls[0][0];
+      expect(mockStorage.delete).toHaveBeenCalledWith(uploaded.key);
+    });
+
+    it('still surfaces the commit error when that delete fails (best-effort)', async () => {
+      failCommit();
+      mockDocumentRepo.count.mockResolvedValue(0);
+      mockStorage.delete.mockRejectedValue(new Error('storage down'));
+
+      await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
+        'connection dropped during commit',
+      );
+      expect(mockStorage.delete).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the stored object when the row check itself fails', async () => {
+      failCommit();
+      mockDocumentRepo.count.mockRejectedValue(new Error('db still down'));
 
       await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
         'connection dropped during commit',
