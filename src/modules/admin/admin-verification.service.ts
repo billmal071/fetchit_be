@@ -121,7 +121,8 @@ export class AdminVerificationService {
     // Everything the decision depends on (status, version, the documents) is
     // read and the transition written under the per-profile lock, so a
     // concurrent reviewDocument / upload / delete / reject cannot change them in
-    // between. Events and audit run after the commit.
+    // between. The decision audit is written in the same transaction; the event
+    // is emitted after the commit.
     const decided = await this.prisma.withProfileLock(profileId, async (tx) => {
       const current = await this.lockedPendingProfile(
         tx,
@@ -153,6 +154,10 @@ export class AdminVerificationService {
         current.updatedAt,
         tx,
       );
+      // In the transaction: an audit failure rolls the decision back and the
+      // admin retries, rather than a committed decision with no audit entry
+      // (once the profile leaves review, repeating the decision is impossible).
+      await this.auditDecision(tx, adminUserId, AUDIT_ACTIONS.HANDYMAN_APPROVE, profileId);
       return this.reloadProfile(profileId, tx);
     });
 
@@ -160,7 +165,6 @@ export class AdminVerificationService {
       EVENTS.HANDYMAN_VERIFIED,
       new HandymanVerifiedEvent(profile.userId, profileId, user.email, user.username),
     );
-    await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_APPROVE, profileId);
 
     return decided;
   }
@@ -189,6 +193,9 @@ export class AdminVerificationService {
         current.updatedAt,
         tx,
       );
+      await this.auditDecision(tx, adminUserId, AUDIT_ACTIONS.HANDYMAN_REJECT, profileId, {
+        reason: dto.reason,
+      });
       return this.reloadProfile(profileId, tx);
     });
 
@@ -203,9 +210,6 @@ export class AdminVerificationService {
         decided.submittedAt,
       ),
     );
-    await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_REJECT, profileId, {
-      reason: dto.reason,
-    });
 
     return decided;
   }
@@ -283,8 +287,11 @@ export class AdminVerificationService {
     return profile;
   }
 
-  private loadUser(userId: string): Promise<{ email: string; username: string }> {
-    return this.prisma.user.findUniqueOrThrow({
+  private loadUser(
+    userId: string,
+    client: Prisma.TransactionClient = this.prisma,
+  ): Promise<{ email: string; username: string }> {
+    return client.user.findUniqueOrThrow({
       where: { id: userId },
       select: { email: true, username: true },
     });
@@ -329,24 +336,22 @@ export class AdminVerificationService {
     }
   }
 
-  /** Best-effort, for the same reason as `notify`. */
-  private async audit(
+  /**
+   * Profile-decision audit entry, written in the decision's own transaction: if
+   * it cannot be written the decision rolls back and the admin gets an error to
+   * retry, the same policy as DOCUMENT_REVIEW.
+   */
+  private async auditDecision(
+    tx: Prisma.TransactionClient,
     adminUserId: string,
     action: string,
     profileId: string,
     details?: Record<string, string>,
   ): Promise<void> {
-    try {
-      await this.auditService.log({
-        userId: adminUserId,
-        action,
-        entity: 'HandymanProfile',
-        entityId: profileId,
-        details,
-      });
-    } catch (error) {
-      this.logger.error(`Failed to record ${action} for handyman profile ${profileId}: ${error}`);
-    }
+    await this.auditService.log(
+      { userId: adminUserId, action, entity: 'HandymanProfile', entityId: profileId, details },
+      tx,
+    );
   }
 
   async reviewDocument(
@@ -410,22 +415,25 @@ export class AdminVerificationService {
         tx,
       );
 
-      let rejection: { userId: string; reason: string; submittedAt: Date | null } | null = null;
+      // Signed inside the transaction: if signing fails the review rolls back,
+      // so the admin never gets an error for a review that committed (and whose
+      // new profile version they would then not have).
+      const fileUrl = await this.storage.getSignedUrl(updated.fileKey, CACHE_TTL.FIVE_MINUTES);
+
       if (
         dto.status === DocumentStatus.REJECTED &&
         REQUIRED_HANDYMAN_DOCUMENT_TYPES.includes(updated.type) &&
         profile.verificationStatus === VerificationStatus.DOCUMENTS_SUBMITTED &&
-        !(await this.hasOtherPendingDocument(profileId, docId, updated.type, tx))
+        !(await this.hasOtherLiveDocument(profile, docId, updated.type, tx))
       ) {
         // Rejecting a required document while the profile is under review would
         // strand the handyman (approval needs every required document approved
         // and documents are locked for them until the profile leaves
         // DOCUMENTS_SUBMITTED), so the profile goes back to REJECTED with the
         // document's reason. Optional documents (PROOF_OF_ADDRESS) don't, nor
-        // does a required one while another PENDING document of the same type
-        // remains: pending documents belong to the current submission, so
-        // approval is still reachable through it. An APPROVED one does not
-        // count: it was approved for an earlier submission.
+        // does a required one while another document of the same type is still
+        // usable in the current submission (PENDING, or APPROVED during it), as
+        // approval is still reachable through it.
         const reason = updated.rejectionReason ?? `${updated.type} was rejected`;
         const moved = await this.profileRepo.transitionVerificationStatus(
           profileId,
@@ -441,20 +449,33 @@ export class AdminVerificationService {
           // document must never be committed without the profile transition.
           throw new StaleVerificationSubmissionException();
         }
+        await this.auditDecision(tx, adminUserId, AUDIT_ACTIONS.HANDYMAN_REJECT, profileId, {
+          reason,
+        });
+        // The recipient is looked up before commit: if the lookup fails the
+        // rejection rolls back and can be retried, rather than committing a
+        // rejection whose notice can then never be sent.
+        const user = await this.loadUser(profile.userId, tx);
         // The submission this rejection decided, so the notice can be withheld
         // if the handyman has already resubmitted by the time it is delivered.
         const rejected = await this.reloadProfile(profileId, tx);
-        rejection = { userId: profile.userId, reason, submittedAt: rejected.submittedAt };
-        return { updated, rejection, profileUpdatedAt: rejected.updatedAt };
+        const rejection = {
+          userId: profile.userId,
+          email: user.email,
+          username: user.username,
+          reason,
+          submittedAt: rejected.submittedAt,
+        };
+        return { updated, fileUrl, rejection, profileUpdatedAt: rejected.updatedAt };
       }
 
       // Every document review changes the profile's version, so a second admin
       // holding the same reviewedUpdatedAt gets a 409 instead of silently
       // reviewing on top of this decision.
       const touched = await this.profileRepo.bumpVersion(profileId, profile.updatedAt, tx);
-      return { updated, rejection, profileUpdatedAt: touched.updatedAt };
+      return { updated, fileUrl, rejection: null, profileUpdatedAt: touched.updatedAt };
     });
-    const { updated, rejection, profileUpdatedAt } = reviewed;
+    const { updated, fileUrl, rejection, profileUpdatedAt } = reviewed;
 
     // Committed. Everything below is notification/access-audit work.
     // Also a DOCUMENT_ACCESS entry, distinct from DOCUMENT_REVIEW above: an
@@ -464,47 +485,49 @@ export class AdminVerificationService {
     await this.logDocumentAccess(adminUserId, docId);
 
     if (rejection) {
-      try {
-        const user = await this.loadUser(rejection.userId);
-        this.notify(
-          EVENTS.HANDYMAN_REJECTED,
-          new HandymanRejectedEvent(
-            rejection.userId,
-            profileId,
-            user.email,
-            user.username,
-            rejection.reason,
-            rejection.submittedAt,
-          ),
-        );
-      } catch (error) {
-        this.logger.error(`Failed to notify handyman profile ${profileId} of rejection: ${error}`);
-      }
-      await this.audit(adminUserId, AUDIT_ACTIONS.HANDYMAN_REJECT, profileId, {
-        reason: rejection.reason,
-      });
+      this.notify(
+        EVENTS.HANDYMAN_REJECTED,
+        new HandymanRejectedEvent(
+          rejection.userId,
+          profileId,
+          rejection.email,
+          rejection.username,
+          rejection.reason,
+          rejection.submittedAt,
+        ),
+      );
     }
 
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- strip the key from the response
     const { fileKey, ...rest } = updated;
-    const fileUrl = await this.storage.getSignedUrl(fileKey, CACHE_TTL.FIVE_MINUTES);
-
     return { ...rest, fileUrl, profileUpdatedAt };
   }
 
   /**
-   * Whether the profile still has another PENDING document of `type` besides
-   * `docId` (pending documents belong to the current submission). Read with the
-   * caller's transaction, under the per-profile lock.
+   * Whether the profile has another document of `type` besides `docId` that
+   * the current submission can still be approved with: PENDING, or APPROVED
+   * during this submission (reviewed at or after `submittedAt`). So the outcome
+   * does not depend on the order an admin reviews duplicates in. An approval
+   * from an earlier submission does not count. Read with the caller's
+   * transaction, under the per-profile lock.
    */
-  private async hasOtherPendingDocument(
-    profileId: string,
+  private async hasOtherLiveDocument(
+    profile: HandymanProfile,
     docId: string,
     type: HandymanDocument['type'],
     tx: Prisma.TransactionClient,
   ): Promise<boolean> {
-    const documents = await this.documentRepo.findByProfileId(profileId, tx);
+    const documents = await this.documentRepo.findByProfileId(profile.id, tx);
+    const submittedAt = profile.submittedAt?.getTime();
     return documents.some(
-      (d) => d.id !== docId && d.type === type && d.status === DocumentStatus.PENDING,
+      (d) =>
+        d.id !== docId &&
+        d.type === type &&
+        (d.status === DocumentStatus.PENDING ||
+          (d.status === DocumentStatus.APPROVED &&
+            submittedAt !== undefined &&
+            d.reviewedAt !== null &&
+            d.reviewedAt.getTime() >= submittedAt)),
     );
   }
 

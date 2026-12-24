@@ -33,6 +33,9 @@ export interface IHandymanDocumentRepository extends IBaseRepository<
   ): Promise<HandymanDocument>;
   delete(id: string, tx?: Prisma.TransactionClient): Promise<void>;
 
+  /** Number of documents whose fileKey is `fileKey`. */
+  countByFileKey(fileKey: string, tx?: Prisma.TransactionClient): Promise<number>;
+
   /**
    * Delete a document by ID and profile ID (ensures ownership).
    * Only deletes while the profile is in one of `allowedProfileStatuses`

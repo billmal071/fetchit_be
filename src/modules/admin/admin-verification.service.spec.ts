@@ -20,7 +20,9 @@ describe('AdminVerificationService', () => {
   let mockProfileRepo: Record<string, jest.Mock>;
   let mockDocumentRepo: Record<string, jest.Mock>;
   let mockPrisma: Record<string, Record<string, jest.Mock>>;
-  const mockTx = { __tx: true };
+  // `user` is pointed at mockPrisma.user in beforeEach, so a lookup made inside
+  // the lock (tx.user) and one made outside it share the same mocks.
+  const mockTx: { __tx: true; user?: unknown } = { __tx: true };
   let mockEventEmitter: { emit: jest.Mock };
   let mockAuditService: { log: jest.Mock };
   let mockStorage: { getSignedUrl: jest.Mock };
@@ -83,6 +85,7 @@ describe('AdminVerificationService', () => {
       // called inside the lock.
       withProfileLock: jest.fn((_id: string, fn: (tx: unknown) => unknown) => fn(mockTx)),
     } as unknown as typeof mockPrisma;
+    mockTx.user = mockPrisma.user;
 
     mockEventEmitter = { emit: jest.fn() };
     mockAuditService = { log: jest.fn() };
@@ -266,7 +269,7 @@ describe('AdminVerificationService', () => {
       expect(mockAuditService.log).not.toHaveBeenCalled();
     });
 
-    it('still succeeds when the audit write fails', async () => {
+    it('writes the HANDYMAN_APPROVE audit in the decision transaction, and fails (rolls back, no event) when it cannot', async () => {
       mockProfileRepo.findById.mockResolvedValue(mockProfile);
       mockDocumentRepo.findByProfileId.mockResolvedValue(approvedDocs);
       mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
@@ -275,8 +278,12 @@ describe('AdminVerificationService', () => {
 
       await expect(
         service.approveHandyman(profileId, adminUserId, mockProfile.updatedAt),
-      ).resolves.toBeDefined();
-      expect(mockEventEmitter.emit).toHaveBeenCalledTimes(1);
+      ).rejects.toThrow('db unavailable');
+      expect(mockAuditService.log).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'HANDYMAN_APPROVE', entityId: profileId }),
+        mockTx,
+      );
+      expect(mockEventEmitter.emit).not.toHaveBeenCalled();
     });
 
     it('approves a resubmission: an old rejected SELFIE beside an approved replacement does not block', async () => {
@@ -608,6 +615,35 @@ describe('AdminVerificationService', () => {
       expect(result.fileUrl).toBe(`https://files.test/${updatedDoc.fileKey}?signed=1`);
     });
 
+    it('signs the URL inside the review transaction, so a signing failure fails the review', async () => {
+      const dto = { status: 'APPROVED' as const, reviewedUpdatedAt: REVIEWED };
+      mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+      mockDocumentRepo.update.mockResolvedValue({ ...mockDocument, status: 'APPROVED' });
+      let inLock = false;
+      let signedInLock: boolean | undefined;
+      mockPrisma.withProfileLock.mockImplementationOnce(
+        async (_id: string, fn: (tx: unknown) => Promise<unknown>) => {
+          inLock = true;
+          try {
+            return await fn(mockTx);
+          } finally {
+            inLock = false;
+          }
+        },
+      );
+      mockStorage.getSignedUrl.mockImplementationOnce(async () => {
+        signedInLock = inLock;
+        throw new Error('signer down');
+      });
+
+      await expect(service.reviewDocument(profileId, 'doc-1', adminUserId, dto)).rejects.toThrow(
+        'signer down',
+      );
+      expect(signedInLock).toBe(true);
+      // Thrown before the version bump: the whole review rolls back.
+      expect(mockProfileRepo.bumpVersion).not.toHaveBeenCalled();
+    });
+
     it('should update document status to REJECTED with reason', async () => {
       const dto = {
         status: 'REJECTED' as const,
@@ -624,6 +660,7 @@ describe('AdminVerificationService', () => {
       mockDocumentRepo.findById.mockResolvedValue(mockDocument);
       mockDocumentRepo.update.mockResolvedValue(updatedDoc);
       mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
 
       const result = await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
 
@@ -692,6 +729,7 @@ describe('AdminVerificationService', () => {
         );
         expect(mockAuditService.log).toHaveBeenCalledWith(
           expect.objectContaining({ action: 'HANDYMAN_REJECT', entityId: profileId }),
+          mockTx,
         );
       });
 
@@ -769,6 +807,21 @@ describe('AdminVerificationService', () => {
         expect(mockEventEmitter.emit).not.toHaveBeenCalled();
       });
 
+      it('fails (rolls back, no notice) when the handyman to notify cannot be looked up', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
+        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+        mockPrisma.user.findUniqueOrThrow.mockRejectedValue(new Error('db unavailable'));
+
+        await expect(service.reviewDocument(profileId, 'doc-1', adminUserId, dto)).rejects.toThrow(
+          'db unavailable',
+        );
+        // Looked up inside the lock, so the throw rolls the rejection back.
+        expect(mockPrisma.user.findUniqueOrThrow).toHaveBeenCalledTimes(1);
+        expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+      });
+
       it('keeps the profile under review while another PENDING document of that type remains', async () => {
         mockDocumentRepo.findById.mockResolvedValue(mockDocument);
         mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
@@ -793,15 +846,45 @@ describe('AdminVerificationService', () => {
         expect(result.profileUpdatedAt).toEqual(new Date(mockProfile.updatedAt.getTime() + 1));
       });
 
+      const SUBMITTED_AT = new Date('2026-01-10T09:00:00.000Z');
+      const submittedProfile = { ...mockProfile, submittedAt: SUBMITTED_AT };
+
+      it('keeps the profile under review while another document of that type was APPROVED in this submission', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
+        mockProfileRepo.findById.mockResolvedValue(submittedProfile);
+        mockDocumentRepo.findByProfileId.mockResolvedValue([
+          rejectedDoc('GOVERNMENT_ID'),
+          {
+            ...mockDocument,
+            id: 'doc-2',
+            status: 'APPROVED',
+            reviewedAt: new Date(SUBMITTED_AT.getTime() + 60_000),
+          },
+        ]);
+
+        // Same outcome as reviewing the duplicates in the other order.
+        await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
+
+        expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+        expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+        expect(mockProfileRepo.bumpVersion).toHaveBeenCalled();
+      });
+
       it('rejects the profile when the only other document of that type was APPROVED for an earlier submission', async () => {
         mockDocumentRepo.findById.mockResolvedValue(mockDocument);
         mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
-        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockProfileRepo.findById.mockResolvedValue(submittedProfile);
         mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
         mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
         mockDocumentRepo.findByProfileId.mockResolvedValue([
           rejectedDoc('GOVERNMENT_ID'),
-          { ...mockDocument, id: 'doc-2', status: 'APPROVED' },
+          {
+            ...mockDocument,
+            id: 'doc-2',
+            status: 'APPROVED',
+            reviewedAt: new Date(SUBMITTED_AT.getTime() - 60_000),
+          },
         ]);
 
         await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);

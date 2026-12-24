@@ -361,9 +361,9 @@ export class HandymanService {
       if (insertReturned) {
         // The insert ran and the failure came from the COMMIT itself (dropped
         // connection, timeout): the row may or may not have committed. Ask the
-        // database (outside the failed transaction): delete the object only
-        // when no row references it.
-        await this.cleanupIfUnreferenced(stored.key, error);
+        // database (outside the failed transaction, under the profile lock):
+        // delete the object only when no row references it.
+        await this.cleanupIfUnreferenced(profile.id, stored.key, error);
       } else {
         // Rolled back for certain, so the object just stored is an orphan.
         await this.cleanupStoredObject(stored.key);
@@ -448,11 +448,25 @@ export class HandymanService {
    * no handyman_documents row references it. If a row exists, or the check
    * itself fails, keep it — deleting could leave a committed row pointing at a
    * missing file; the worst case of keeping is an orphan object, logged here.
+   *
+   * The check takes the same per-profile row lock the upload held. While the
+   * original transaction is still alive on the server (its COMMIT in flight
+   * after the client lost the connection), it still holds that lock, so the
+   * check waits for its outcome instead of counting zero just before a late
+   * COMMIT lands. If the lock cannot be had in time the check fails and the
+   * object is kept.
    */
-  private async cleanupIfUnreferenced(key: string, cause: unknown): Promise<void> {
+  private async cleanupIfUnreferenced(
+    profileId: string,
+    key: string,
+    cause: unknown,
+  ): Promise<void> {
     let referenced: boolean;
     try {
-      referenced = (await this.documentRepo.count({ fileKey: key })) > 0;
+      referenced =
+        (await this.prisma.withProfileLock(profileId, (tx) =>
+          this.documentRepo.countByFileKey(key, tx),
+        )) > 0;
     } catch (error) {
       this.logger.error(
         `Commit outcome unknown for document upload (${cause}) and the row check failed ` +
