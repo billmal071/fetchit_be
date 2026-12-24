@@ -24,10 +24,31 @@ import { RefreshSessionRepository } from './refresh-session.repository';
 const url = process.env.INTEGRATION_TEST_DATABASE_URL ?? process.env.SHOPPING_TEST_DATABASE_URL;
 const suite = url ? describe : describe.skip;
 
+/**
+ * The widest test holds the user row on one connection while a reset and a
+ * login each wait on it in their own transaction, and the concurrent
+ * redemption tests open six transactions at once. Pin the pool size so these
+ * stay concurrent whatever the URL or the machine's default pool would be.
+ * AUTH_TOKENS_IT_POOL overrides it (e.g. 3, to prove the lock observer
+ * below does not depend on a spare pool connection).
+ */
+const TX_POOL = Number(process.env.AUTH_TOKENS_IT_POOL ?? 10);
+
+// The suite body still runs (to register skipped tests) when no URL is set.
+const withConnectionLimit = (base: string | undefined, limit: number): string | undefined => {
+  if (!base) return undefined;
+  const u = new URL(base);
+  u.searchParams.set('connection_limit', String(limit));
+  return u.toString();
+};
+
 suite('auth token repositories (real Postgres)', () => {
   jest.setTimeout(60_000);
 
-  const db = new PrismaClient({ datasourceUrl: url });
+  const db = new PrismaClient({ datasourceUrl: withConnectionLimit(url, TX_POOL) });
+  // Lock observation runs on its own connection so it never waits behind the
+  // transactions it is watching for a slot in their pool.
+  const observer = new PrismaClient({ datasourceUrl: withConnectionLimit(url, 1) });
   const prisma = db as unknown as PrismaService;
   const resets = new PasswordResetRepository(prisma);
   const verifications = new EmailVerificationRepository(prisma);
@@ -84,7 +105,7 @@ suite('auth token repositories (real Postgres)', () => {
   /** Wait until at least `n` other backends are blocked on a lock in a statement mentioning `text`. */
   const untilBlocked = async (text: string, n = 1): Promise<void> => {
     for (let i = 0; i < 200; i++) {
-      const rows = await db.$queryRaw<Array<{ n: bigint }>>`
+      const rows = await observer.$queryRaw<Array<{ n: bigint }>>`
         SELECT count(*) AS n FROM pg_stat_activity
         WHERE datname = current_database() AND wait_event_type = 'Lock'
           AND query ILIKE ${`%${text}%`} AND pid <> pg_backend_pid()`;
@@ -103,10 +124,17 @@ suite('auth token repositories (real Postgres)', () => {
       OLD_HASH,
     );
 
+  beforeAll(async () => {
+    await Promise.all([db.$connect(), observer.$connect()]);
+  });
+
   afterAll(async () => {
-    // Cascades password_resets, email_verifications and refresh_sessions.
-    await db.user.deleteMany({ where: { id: { in: userIds } } });
-    await db.$disconnect();
+    try {
+      // Cascades password_resets, email_verifications and refresh_sessions.
+      await db.user.deleteMany({ where: { id: { in: userIds } } });
+    } finally {
+      await Promise.all([db.$disconnect(), observer.$disconnect()]);
+    }
   });
 
   describe('password-reset redemption', () => {
