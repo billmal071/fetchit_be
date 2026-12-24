@@ -45,7 +45,7 @@ import { join, relative, resolve, sep } from 'path';
 import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { PrismaClient } from '@prisma/client';
 import configuration from '@/config/configuration';
-import { HANDYMAN_DOCUMENT_PREFIX, validateEnv } from '@/config/env.validation';
+import { validateEnv } from '@/config/env.validation';
 import { buildPrismaClientConfig } from '@/database/prisma.service';
 import { S3CompatibleStorageProvider } from '@/storage/providers/s3-compatible-storage.provider';
 import { assertSafeStorageKey } from '@/storage/storage.util';
@@ -60,8 +60,6 @@ const FALLBACK_CONTENT_TYPE = 'application/octet-stream';
 export interface IMigrationTarget {
   bucketFor(key: string): string;
   upload(input: IStorageUploadInput): Promise<IStoredObject>;
-  /** Removes an object; used to undo an upload whose document was deleted mid-copy. */
-  delete(key: string): Promise<void>;
   getUrl(key: string): string;
 }
 
@@ -133,15 +131,6 @@ export interface IMigrationOptions {
   avatars: IAvatarRows;
   /** Whether getUrl(key) resolves without a signature. */
   isPubliclyReadable(key: string): boolean;
-  /**
-   * Whether a handyman_documents row still references `key`. A KYC document
-   * the handyman deleted is removed from the database (and from the active
-   * storage backend) but its file may still sit on the local disk; copying it
-   * would resurrect a deleted identity document in Neon. Keys under
-   * `handyman-documents/` with no row are skipped. If the lookup throws, the key
-   * is reported as failed and NOT copied (fail safe).
-   */
-  isDocumentReferenced?(key: string): Promise<boolean>;
   dryRun: boolean;
   log?: (line: string) => void;
 }
@@ -153,8 +142,6 @@ export interface IMigrationResult {
   conflicts: string[];
   /** Not a valid storage key, so the app could never have produced it. */
   unsafe: string[];
-  /** Handyman documents with no database row (deleted): not copied. */
-  unreferenced: string[];
   failed: Array<{ key: string; error: string }>;
   /** users.avatar rows rewritten (or that would be, in a dry run). */
   avatarRowsUpdated: number;
@@ -215,7 +202,6 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
     alreadyPresent: [],
     conflicts: [],
     unsafe: [],
-    unreferenced: [],
     failed: [],
     avatarRowsUpdated: 0,
     avatarsNotPublic: [],
@@ -240,28 +226,6 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
     }
 
     try {
-      const isDocument = key.startsWith(`${HANDYMAN_DOCUMENT_PREFIX}/`);
-      if (
-        options.isDocumentReferenced &&
-        isDocument &&
-        !(await options.isDocumentReferenced(key))
-      ) {
-        // An earlier run's post-upload undo may have failed, leaving the object
-        // in remote storage for a deleted document: remove it rather than skip
-        // past it forever. Deleting an absent key is a no-op.
-        if (dryRun) {
-          result.unreferenced.push(key);
-          log(
-            `  [would delete]  ${key} — no handyman_documents row references it (deleted); ` +
-              'not copied, and the live run would delete it from remote storage',
-          );
-        } else {
-          await target.delete(key);
-          result.unreferenced.push(key);
-          log(`  [skip]  ${key} — no handyman_documents row references it (deleted); not copied`);
-        }
-        continue;
-      }
       const bucket = target.bucketFor(key);
       const path = join(root, key);
       // Size from stat, not the bytes: this runs after every deploy, and after
@@ -291,20 +255,6 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
 
       if (!dryRun) {
         await target.upload({ key, body, contentType });
-        // The row can be deleted (and the app's own storage delete run) between
-        // the lookup above and this upload, which would put the object back.
-        // Deletion commits the row before touching storage, so a re-check after
-        // the upload sees it: if the row is gone, take the object out again.
-        if (
-          options.isDocumentReferenced &&
-          isDocument &&
-          !(await options.isDocumentReferenced(key))
-        ) {
-          await target.delete(key);
-          result.unreferenced.push(key);
-          log(`  [undo]  ${bucket}/${key} — document deleted during the copy; object removed`);
-          continue;
-        }
       }
       result.copied.push(key);
       inTarget.push(key);
@@ -356,7 +306,6 @@ export async function migrateLocalStorage(options: IMigrationOptions): Promise<I
   line(`avatar rows ${dryRun ? 'to update' : 'updated'}:`, result.avatarRowsUpdated);
   if (result.conflicts.length) line('size conflicts:', `${result.conflicts.length} (left alone)`);
   if (result.unsafe.length) line('skipped, invalid key:', result.unsafe.length);
-  if (result.unreferenced.length) line('skipped, deleted doc:', result.unreferenced.length);
   if (result.avatarsNotPublic.length) {
     line(
       'avatars NOT repointed:',
@@ -470,8 +419,6 @@ async function main(): Promise<number> {
         Boolean(storage.publicBaseUrl) ||
         (neon.publicBucket !== undefined && provider.bucketFor(key) === neon.publicBucket),
       avatars: createPrismaAvatarRows(prisma),
-      isDocumentReferenced: async (key) =>
-        (await prisma.handymanDocument.count({ where: { fileKey: key } })) > 0,
     });
 
     const failed = result.failed.length + result.conflicts.length;
