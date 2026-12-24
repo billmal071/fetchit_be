@@ -110,7 +110,10 @@ export class AdminVerificationController {
   @Patch(':id/documents/:docId/review')
   @ApiOperation({
     summary: 'Review a handyman document',
-    description: 'Review an individual document, setting it to APPROVED or REJECTED.',
+    description:
+      'Review an individual document, setting it to APPROVED or REJECTED. Every review ' +
+      "changes the profile's version: the response's `profileUpdatedAt` is the new value to " +
+      'send as `reviewedUpdatedAt` on the next review or decision for this profile.',
   })
   @ApiParam({ name: 'id', description: 'Handyman profile UUID' })
   @ApiParam({ name: 'docId', description: 'Document UUID' })
@@ -121,7 +124,7 @@ export class AdminVerificationController {
     @Param('docId') docId: string,
     @Body() dto: ReviewDocumentDto,
     @CurrentUser() user: IRequestUser,
-  ): Promise<{ data: IDocumentWithSignedUrl; message: string }> {
+  ): Promise<{ data: IDocumentWithSignedUrl & { profileUpdatedAt: Date }; message: string }> {
     const data = await this.adminVerificationService.reviewDocument(id, docId, user.id, dto);
     return { data, message: 'Document reviewed successfully' };
   }

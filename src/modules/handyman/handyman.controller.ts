@@ -181,7 +181,7 @@ export class HandymanController {
   @ApiOperation({
     summary: 'Submit documents for verification review',
     description:
-      'Step 3 of verification: submit uploaded documents for admin review. Requires a GOVERNMENT_ID and a SELFIE on file that have not been rejected (400 otherwise); rejected documents must be replaced first. Transitions status from PROFILE_COMPLETE or REJECTED to DOCUMENTS_SUBMITTED. No request body needed.',
+      'Step 3 of verification: submit uploaded documents for admin review. Checked per required type (GOVERNMENT_ID, SELFIE): each needs at least one document on file that has not been rejected (400 listing the missing types otherwise). A rejected document blocks only when no other non-rejected document of its type exists; for such a type, upload a new document first. Transitions status from PROFILE_COMPLETE or REJECTED to DOCUMENTS_SUBMITTED. No request body needed.',
   })
   @ApiSuccessResponse(HandymanProfileResponseDto)
   @ApiErrorResponses()

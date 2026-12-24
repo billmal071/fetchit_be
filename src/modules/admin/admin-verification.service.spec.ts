@@ -62,6 +62,11 @@ describe('AdminVerificationService', () => {
       findById: jest.fn(),
       findWithDocuments: jest.fn(),
       transitionVerificationStatus: jest.fn(),
+      // Default: the version moves on by 1ms, as the real repository guarantees.
+      bumpVersion: jest.fn(async (_id: string, previous: Date) => ({
+        ...mockProfile,
+        updatedAt: new Date(previous.getTime() + 1),
+      })),
     };
 
     mockDocumentRepo = {
@@ -576,9 +581,10 @@ describe('AdminVerificationService', () => {
       );
       // Both the decision and the resulting document access are logged —
       // separately, so a query by action type finds either (finding from
-      // review).
+      // review). The decision's row is written in the review's transaction.
       expect(mockAuditService.log).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'DOCUMENT_REVIEW', entityId: 'doc-1' }),
+        mockTx,
       );
       expect(mockAuditService.log).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'DOCUMENT_ACCESS', entityId: 'doc-1' }),
@@ -689,7 +695,7 @@ describe('AdminVerificationService', () => {
         );
       });
 
-      it('rejects the profile even if the DOCUMENT_REVIEW audit write fails', async () => {
+      it('fails the whole review (so it rolls back) when the DOCUMENT_REVIEW audit write fails', async () => {
         mockDocumentRepo.findById.mockResolvedValue(mockDocument);
         mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
         mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
@@ -697,26 +703,19 @@ describe('AdminVerificationService', () => {
         mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
         mockAuditService.log.mockRejectedValue(new Error('audit down'));
 
-        await expect(
-          service.reviewDocument(profileId, 'doc-1', adminUserId, dto),
-        ).resolves.toBeDefined();
-
-        // The committed rejection is still notified despite the audit failure.
-        expect(mockEventEmitter.emit).toHaveBeenCalledWith(
-          EVENTS.HANDYMAN_REJECTED,
-          expect.objectContaining({ handymanProfileId: profileId }),
+        await expect(service.reviewDocument(profileId, 'doc-1', adminUserId, dto)).rejects.toThrow(
+          'audit down',
         );
 
-        // The essential transition ran (inside the lock) before any audit work.
-        expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
-          profileId,
-          [VerificationStatus.DOCUMENTS_SUBMITTED],
-          VerificationStatus.REJECTED,
-          adminUserId,
-          'Unreadable',
-          mockProfile.updatedAt,
+        // Written inside the locked transaction, before any profile change, so
+        // the failure rolls the document update back with it; nothing is
+        // notified for a review that did not commit.
+        expect(mockAuditService.log).toHaveBeenCalledWith(
+          expect.objectContaining({ action: 'DOCUMENT_REVIEW', entityId: 'doc-1' }),
           mockTx,
         );
+        expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+        expect(mockEventEmitter.emit).not.toHaveBeenCalled();
       });
 
       it('without reviewedUpdatedAt, still rejects the profile atomically under the lock', async () => {
@@ -770,25 +769,57 @@ describe('AdminVerificationService', () => {
         expect(mockEventEmitter.emit).not.toHaveBeenCalled();
       });
 
-      it.each(['APPROVED', 'PENDING'])(
-        'keeps the profile under review while another %s document of that type remains',
-        async (otherStatus) => {
-          mockDocumentRepo.findById.mockResolvedValue(mockDocument);
-          mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
-          mockProfileRepo.findById.mockResolvedValue(mockProfile);
-          mockDocumentRepo.findByProfileId.mockResolvedValue([
-            rejectedDoc('GOVERNMENT_ID'),
-            { ...mockDocument, id: 'doc-2', status: otherStatus },
-          ]);
+      it('keeps the profile under review while another PENDING document of that type remains', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
+        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockDocumentRepo.findByProfileId.mockResolvedValue([
+          rejectedDoc('GOVERNMENT_ID'),
+          { ...mockDocument, id: 'doc-2', status: 'PENDING' },
+        ]);
 
-          await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
+        const result = await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
 
-          // Read under the lock, in the same transaction as the update.
-          expect(mockDocumentRepo.findByProfileId).toHaveBeenCalledWith(profileId, mockTx);
-          expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
-          expect(mockEventEmitter.emit).not.toHaveBeenCalled();
-        },
-      );
+        // Read under the lock, in the same transaction as the update.
+        expect(mockDocumentRepo.findByProfileId).toHaveBeenCalledWith(profileId, mockTx);
+        expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+        expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+        // The profile's version still moves, so a concurrent reviewer conflicts.
+        expect(mockProfileRepo.bumpVersion).toHaveBeenCalledWith(
+          profileId,
+          mockProfile.updatedAt,
+          mockTx,
+        );
+        expect(result.profileUpdatedAt).toEqual(new Date(mockProfile.updatedAt.getTime() + 1));
+      });
+
+      it('rejects the profile when the only other document of that type was APPROVED for an earlier submission', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
+        mockProfileRepo.findById.mockResolvedValue(mockProfile);
+        mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+        mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+        mockDocumentRepo.findByProfileId.mockResolvedValue([
+          rejectedDoc('GOVERNMENT_ID'),
+          { ...mockDocument, id: 'doc-2', status: 'APPROVED' },
+        ]);
+
+        await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
+
+        expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
+          profileId,
+          [VerificationStatus.DOCUMENTS_SUBMITTED],
+          VerificationStatus.REJECTED,
+          adminUserId,
+          'Unreadable',
+          mockProfile.updatedAt,
+          mockTx,
+        );
+        expect(mockEventEmitter.emit).toHaveBeenCalledWith(
+          EVENTS.HANDYMAN_REJECTED,
+          expect.objectContaining({ handymanProfileId: profileId }),
+        );
+      });
 
       it('rejects the profile when the other documents of that type are rejected or of another type', async () => {
         mockDocumentRepo.findById.mockResolvedValue(mockDocument);
@@ -856,6 +887,59 @@ describe('AdminVerificationService', () => {
         });
 
         expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('concurrent document reviews', () => {
+      it('bumps the profile version inside the lock on an approval and returns it', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue({ ...mockDocument, status: 'APPROVED' });
+
+        const result = await service.reviewDocument(profileId, 'doc-1', adminUserId, {
+          status: 'APPROVED',
+          reviewedUpdatedAt: REVIEWED,
+        });
+
+        expect(mockProfileRepo.bumpVersion).toHaveBeenCalledWith(
+          profileId,
+          mockProfile.updatedAt,
+          mockTx,
+        );
+        expect(result.profileUpdatedAt.getTime()).toBeGreaterThan(mockProfile.updatedAt.getTime());
+      });
+
+      it('409s a second admin who reviewed the same version once the first review committed', async () => {
+        // Admin A and admin B both loaded the profile at REVIEWED. A's review
+        // commits (bumping the version); B's runs next under the lock and reads
+        // the bumped row.
+        let current: typeof mockProfile = mockProfile;
+        mockProfileRepo.findById.mockImplementation(async () => current);
+        mockProfileRepo.bumpVersion.mockImplementation(async (_id: string, previous: Date) => {
+          current = { ...current, updatedAt: new Date(previous.getTime() + 1) };
+          return current;
+        });
+        mockDocumentRepo.findById.mockImplementation(async (id: string) => ({
+          ...mockDocument,
+          id,
+        }));
+        mockDocumentRepo.update.mockImplementation(async (id: string) => ({
+          ...mockDocument,
+          id,
+          status: 'APPROVED',
+        }));
+
+        await service.reviewDocument(profileId, 'doc-1', 'admin-a', {
+          status: 'APPROVED',
+          reviewedUpdatedAt: REVIEWED,
+        });
+
+        await expect(
+          service.reviewDocument(profileId, 'doc-2', 'admin-b', {
+            status: 'APPROVED',
+            reviewedUpdatedAt: REVIEWED,
+          }),
+        ).rejects.toThrow(StaleVerificationSubmissionException);
+        expect(mockDocumentRepo.update).toHaveBeenCalledTimes(1);
       });
     });
 

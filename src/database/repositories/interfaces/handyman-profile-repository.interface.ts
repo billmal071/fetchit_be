@@ -44,6 +44,13 @@ export interface IHandymanProfileRepository extends IBaseRepository<
   findWithDocuments(id: string): Promise<HandymanProfile | null>;
 
   /**
+   * Set `updatedAt` to a value strictly later than `previous`, changing only
+   * the profile's version. Used when a document review must invalidate other
+   * admins' reviewedUpdatedAt without changing anything else on the profile.
+   */
+  bumpVersion(id: string, previous: Date, tx?: Prisma.TransactionClient): Promise<HandymanProfile>;
+
+  /**
    * Atomically move a profile from one of the `from` statuses to `to`.
    * Returns false (and writes nothing) if the profile is not currently in one
    * of them, e.g. because a concurrent request already moved it.

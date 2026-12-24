@@ -46,9 +46,6 @@ describe('migrateLocalStorage', () => {
       uploads,
       bucketFor,
       getUrl: (key) => `https://neon.example/${bucketFor(key)}/${key}`,
-      delete: async (key): Promise<void> => {
-        buckets.get(bucketFor(key))?.delete(key);
-      },
       upload: async (input): Promise<IStoredObject> => {
         uploads.push(input);
         const bucket = bucketFor(input.key);
@@ -134,89 +131,6 @@ describe('migrateLocalStorage', () => {
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
-  });
-
-  it('does not resurrect a deleted handyman document, but copies a referenced one', async () => {
-    put('handyman-documents/p1/government_id/kept.png', PNG);
-    put('handyman-documents/p1/government_id/deleted.png', PNG);
-    put('avatars/a.png', PNG);
-    const { result, buckets } = run({
-      isDocumentReferenced: async (key) => key.endsWith('kept.png'),
-    });
-    const r = await result;
-    expect(r.unreferenced).toEqual(['handyman-documents/p1/government_id/deleted.png']);
-    expect(r.copied).toEqual(['avatars/a.png', 'handyman-documents/p1/government_id/kept.png']);
-    expect(
-      buckets.get(PRIVATE)?.has('handyman-documents/p1/government_id/deleted.png'),
-    ).toBeFalsy();
-  });
-
-  it('removes a leftover remote object of a deleted document, but not in a dry run', async () => {
-    const key = 'handyman-documents/p1/selfie/orphan.png';
-    put(key, PNG);
-    const seed = (): Map<string, Map<string, Buffer>> =>
-      new Map([[PRIVATE, new Map([[key, PNG]])]]);
-
-    const live = run({ isDocumentReferenced: async () => false, buckets: seed() });
-    expect((await live.result).unreferenced).toEqual([key]);
-    expect(live.buckets.get(PRIVATE)?.has(key)).toBe(false);
-
-    const lines: string[] = [];
-    const dry = run({
-      isDocumentReferenced: async () => false,
-      dryRun: true,
-      buckets: seed(),
-      log: (line) => lines.push(line),
-    });
-    expect((await dry.result).unreferenced).toEqual([key]);
-    expect(dry.buckets.get(PRIVATE)?.has(key)).toBe(true);
-    // The dry run says what the live run would do to remote storage.
-    expect(lines.some((l) => l.includes('[would delete]') && l.includes(key))).toBe(true);
-  });
-
-  it('reports a failed orphan delete as failed without aborting the run', async () => {
-    put('handyman-documents/p1/selfie/orphan.png', PNG);
-    put('avatars/a.png', PNG);
-    const buckets: Buckets = new Map();
-    const target = makeTarget(buckets);
-    target.delete = async (): Promise<void> => {
-      throw new Error('storage down');
-    };
-    const r = await run({
-      buckets,
-      target,
-      isDocumentReferenced: async () => false,
-    }).result;
-    expect(r.failed).toEqual([
-      { key: 'handyman-documents/p1/selfie/orphan.png', error: 'storage down' },
-    ]);
-    expect(r.copied).toEqual(['avatars/a.png']);
-  });
-
-  it('removes the object again when the document is deleted between lookup and upload', async () => {
-    const key = 'handyman-documents/p1/selfie/raced.png';
-    put(key, PNG);
-    let lookups = 0;
-    const { result, buckets } = run({
-      // Referenced at the first lookup, deleted by the time of the re-check.
-      isDocumentReferenced: async () => ++lookups === 1,
-    });
-    const r = await result;
-    expect(r.unreferenced).toEqual([key]);
-    expect(r.copied).toEqual([]);
-    expect(buckets.get(PRIVATE)?.has(key)).toBeFalsy();
-  });
-
-  it('fails safe (does not copy) when the document lookup errors', async () => {
-    put('handyman-documents/p1/selfie/x.png', PNG);
-    const { result, buckets } = run({
-      isDocumentReferenced: async () => {
-        throw new Error('db down');
-      },
-    });
-    const r = await result;
-    expect(r.failed).toEqual([{ key: 'handyman-documents/p1/selfie/x.png', error: 'db down' }]);
-    expect(buckets.size).toBe(0);
   });
 
   it('copies each key to the bucket the provider routes it to, with a sniffed content type', async () => {

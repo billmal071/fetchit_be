@@ -50,11 +50,21 @@ export class HandymanEventsListener {
       // submission was rejected in turn), this notice is stale. Compared by
       // submission, not `updatedAt`: editing the profile while REJECTED (e.g.
       // the bio) is not a resubmission and must not suppress the notice.
-      const current = await this.profileRepo.findById(event.handymanProfileId);
-      if (
-        current?.verificationStatus !== VerificationStatus.REJECTED ||
-        (current.submittedAt?.getTime() ?? null) !== (event.submittedAt?.getTime() ?? null)
-      ) {
+      let stale = false;
+      try {
+        const current = await this.profileRepo.findById(event.handymanProfileId);
+        stale =
+          current?.verificationStatus !== VerificationStatus.REJECTED ||
+          (current.submittedAt?.getTime() ?? null) !== (event.submittedAt?.getTime() ?? null);
+      } catch (error) {
+        // The staleness check is a refinement; failing to run it must not drop
+        // a rejection the admin committed. Send it, and say so.
+        this.logger.warn(
+          `Could not re-read handyman profile ${event.handymanProfileId} before the ` +
+            `rejection notice (${error instanceof Error ? error.message : error}); sending it unchecked`,
+        );
+      }
+      if (stale) {
         this.logger.log(
           `Skipping stale rejection notice for handyman profile ${event.handymanProfileId}`,
         );
