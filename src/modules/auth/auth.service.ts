@@ -102,7 +102,24 @@ export class AuthService {
     }
 
     const tokens = await this.generateTokens(user.id, user.email, user.role);
-    await this.createSession(user.id, tokens.refreshToken);
+    // Issue the session only if the hash we just verified is still the
+    // current one, under the same user row lock a password reset takes. A
+    // login that raced a reset with the old password therefore either lands
+    // before the reset (which then revokes it) or is refused here.
+    const outcome = await this.refreshSessionRepo.createForLogin(
+      {
+        userId: user.id,
+        tokenHash: hashToken(tokens.refreshToken),
+        expiresAt: this.decodeExpiry(tokens.refreshToken),
+      },
+      user.password,
+    );
+    if (outcome === 'credentials_changed') {
+      throw new InvalidCredentialsException();
+    }
+    if (outcome === 'not_active') {
+      throw new AccountSuspendedException();
+    }
     await this.usersService.updateLastLogin(user.id);
 
     this.logger.log(`User logged in: ${user.id}`);
