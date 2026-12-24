@@ -79,6 +79,22 @@ describe('HandymanEventsListener rejection notice', () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
+  it('still sends it (and warns) when the profile re-read fails', async () => {
+    const { sendEmail, listener } = setup(null);
+    const profileRepo = (listener as unknown as { profileRepo: { findById: jest.Mock } })
+      .profileRepo;
+    profileRepo.findById.mockRejectedValueOnce(new Error('db unavailable'));
+    const warn = jest
+      .spyOn((listener as unknown as { logger: { warn: () => void } }).logger, 'warn')
+      .mockImplementation(() => undefined);
+
+    await listener.handleHandymanRejected(event);
+
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(sendEmail.mock.calls[0][0].context.message).toContain('blurry ID');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('db unavailable'));
+  });
+
   it('withholds it when the profile no longer exists', async () => {
     const { sendEmail, listener } = setup(null);
     await listener.handleHandymanRejected(event);
