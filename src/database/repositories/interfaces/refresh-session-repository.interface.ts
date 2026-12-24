@@ -1,5 +1,8 @@
 import { RefreshSession } from '@prisma/client';
 
+/** Outcome of {@link IRefreshSessionRepository.createForLogin}. */
+export type LoginSessionResult = 'created' | 'credentials_changed' | 'not_active';
+
 /**
  * Refresh Session Repository Interface
  *
@@ -14,6 +17,25 @@ export interface IRefreshSessionRepository {
    * Create a new session row (login/register/refresh rotation).
    */
   create(data: { userId: string; tokenHash: string; expiresAt: Date }): Promise<RefreshSession>;
+
+  /**
+   * Create the session for a password login, but only if the credentials the
+   * caller authenticated against are still current.
+   *
+   * Runs in one transaction under the user row lock (see lockUserRow), the
+   * same lock a password reset takes before it changes the password and
+   * revokes every session. So a login that verified the OLD password cannot
+   * leave a live session behind a completed reset: either the session commits
+   * first and the reset revokes it, or the login waits, re-reads the new hash
+   * and gets 'credentials_changed' with nothing inserted.
+   *
+   * Also returns 'credentials_changed' if the user is gone or soft-deleted,
+   * and 'not_active' if the account is no longer verified and ACTIVE.
+   */
+  createForLogin(
+    data: { userId: string; tokenHash: string; expiresAt: Date },
+    authenticatedPasswordHash: string,
+  ): Promise<LoginSessionResult>;
 
   /**
    * Find a non-revoked, non-expired session by its token hash.
