@@ -12,6 +12,8 @@ import { Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { IJwtConfig } from '@/config';
+import { UsersService } from '@/modules/users/users.service';
+import { assertAccessTokenUserValid } from '@/common/utils';
 
 interface IAuthenticatedSocket extends Socket {
   userId?: string;
@@ -35,6 +37,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   constructor(
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly usersService: UsersService,
   ) {}
 
   afterInit(): void {
@@ -58,6 +61,11 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       const payload = await this.jwtService.verifyAsync(token, {
         secret: jwtConfig?.secret,
       });
+
+      // Signature alone is not enough: apply the same account checks as
+      // JwtStrategy (status, emailVerified, tokensValidAfter).
+      const user = await this.usersService.findById(payload.sub);
+      assertAccessTokenUserValid(user, payload.iat);
 
       client.userId = payload.sub;
       client.email = payload.email;
