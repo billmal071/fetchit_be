@@ -129,6 +129,17 @@ export class HandymanProfileRepository implements IHandymanProfileRepository {
     });
   }
 
+  async bumpVersion(
+    id: string,
+    previous: Date,
+    tx?: Prisma.TransactionClient,
+  ): Promise<HandymanProfile> {
+    // Strictly later than `previous`, even within the same millisecond, so the
+    // version always changes.
+    const updatedAt = new Date(Math.max(Date.now(), previous.getTime() + 1));
+    return (tx ?? this.prisma).handymanProfile.update({ where: { id }, data: { updatedAt } });
+  }
+
   async delete(id: string): Promise<void> {
     await this.prisma.handymanProfile.delete({ where: { id } });
   }

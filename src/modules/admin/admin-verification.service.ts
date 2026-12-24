@@ -354,17 +354,17 @@ export class AdminVerificationService {
     docId: string,
     adminUserId: string,
     dto: ReviewDocumentDto,
-  ): Promise<IDocumentWithSignedUrl> {
+  ): Promise<IDocumentWithSignedUrl & { profileUpdatedAt: Date }> {
     const reviewedUpdatedAt =
       dto.reviewedUpdatedAt == null ? undefined : new Date(dto.reviewedUpdatedAt);
 
-    // The document update and, for a rejected required document, the profile's
-    // move to REJECTED commit atomically under the per-profile lock. So a failed
-    // audit write cannot strand the profile in DOCUMENTS_SUBMITTED, and a
-    // concurrent approve either sees this rejection or ran first. The profile is
-    // read under the same lock, so the rejection applies to the submission that
-    // exists *now*; a resubmission cannot interleave.
-    const { updated, rejection } = await this.prisma.withProfileLock(profileId, async (tx) => {
+    // The document update, its DOCUMENT_REVIEW audit row, the profile version
+    // bump and, for a rejected required document, the profile's move to
+    // REJECTED all commit atomically under the per-profile lock. So a concurrent
+    // approve either sees this review or ran first, and the profile is read
+    // under the same lock, so a rejection applies to the submission that exists
+    // *now*; a resubmission cannot interleave.
+    const reviewed = await this.prisma.withProfileLock(profileId, async (tx) => {
       const document = await this.documentRepo.findById(docId, tx);
       if (!document || document.handymanProfileId !== profileId) {
         throw new ResourceNotFoundException('HandymanDocument', docId);
@@ -396,20 +396,36 @@ export class AdminVerificationService {
         tx,
       );
 
+      // In the same transaction: if the audit row cannot be written, the review
+      // rolls back and the admin gets an error to retry, rather than a committed
+      // review with no audit trail.
+      await this.auditService.log(
+        {
+          userId: adminUserId,
+          action: AUDIT_ACTIONS.DOCUMENT_REVIEW,
+          entity: 'HandymanDocument',
+          entityId: docId,
+          details: { status: dto.status },
+        },
+        tx,
+      );
+
       let rejection: { userId: string; reason: string; submittedAt: Date | null } | null = null;
       if (
         dto.status === DocumentStatus.REJECTED &&
         REQUIRED_HANDYMAN_DOCUMENT_TYPES.includes(updated.type) &&
         profile.verificationStatus === VerificationStatus.DOCUMENTS_SUBMITTED &&
-        !(await this.hasOtherUsableDocument(profileId, docId, updated.type, tx))
+        !(await this.hasOtherPendingDocument(profileId, docId, updated.type, tx))
       ) {
         // Rejecting a required document while the profile is under review would
         // strand the handyman (approval needs every required document approved
         // and documents are locked for them until the profile leaves
         // DOCUMENTS_SUBMITTED), so the profile goes back to REJECTED with the
         // document's reason. Optional documents (PROOF_OF_ADDRESS) don't, nor
-        // does a required one while another approved or pending document of
-        // the same type remains: approval is still reachable through it.
+        // does a required one while another PENDING document of the same type
+        // remains: pending documents belong to the current submission, so
+        // approval is still reachable through it. An APPROVED one does not
+        // count: it was approved for an earlier submission.
         const reason = updated.rejectionReason ?? `${updated.type} was rejected`;
         const moved = await this.profileRepo.transitionVerificationStatus(
           profileId,
@@ -429,26 +445,18 @@ export class AdminVerificationService {
         // if the handyman has already resubmitted by the time it is delivered.
         const rejected = await this.reloadProfile(profileId, tx);
         rejection = { userId: profile.userId, reason, submittedAt: rejected.submittedAt };
+        return { updated, rejection, profileUpdatedAt: rejected.updatedAt };
       }
-      return { updated, rejection };
+
+      // Every document review changes the profile's version, so a second admin
+      // holding the same reviewedUpdatedAt gets a 409 instead of silently
+      // reviewing on top of this decision.
+      const touched = await this.profileRepo.bumpVersion(profileId, profile.updatedAt, tx);
+      return { updated, rejection, profileUpdatedAt: touched.updatedAt };
     });
+    const { updated, rejection, profileUpdatedAt } = reviewed;
 
-    // Committed. Everything below is audit/notification work.
-    // Best-effort: the review has already committed, and a retry cannot redo the
-    // notification below (the profile is no longer under review), so an audit
-    // failure must not abort it.
-    try {
-      await this.auditService.log({
-        userId: adminUserId,
-        action: AUDIT_ACTIONS.DOCUMENT_REVIEW,
-        entity: 'HandymanDocument',
-        entityId: docId,
-        details: { status: dto.status },
-      });
-    } catch (error) {
-      this.logger.error(`Failed to record DOCUMENT_REVIEW for document ${docId}: ${error}`);
-    }
-
+    // Committed. Everything below is notification/access-audit work.
     // Also a DOCUMENT_ACCESS entry, distinct from DOCUMENT_REVIEW above: an
     // auditor filtering "every time a signed URL was issued for this
     // document" by action type would otherwise miss this one. Best-effort,
@@ -480,14 +488,15 @@ export class AdminVerificationService {
     const { fileKey, ...rest } = updated;
     const fileUrl = await this.storage.getSignedUrl(fileKey, CACHE_TTL.FIVE_MINUTES);
 
-    return { ...rest, fileUrl };
+    return { ...rest, fileUrl, profileUpdatedAt };
   }
 
   /**
-   * Whether the profile still has a non-rejected document of `type` besides
-   * `docId`. Read with the caller's transaction, under the per-profile lock.
+   * Whether the profile still has another PENDING document of `type` besides
+   * `docId` (pending documents belong to the current submission). Read with the
+   * caller's transaction, under the per-profile lock.
    */
-  private async hasOtherUsableDocument(
+  private async hasOtherPendingDocument(
     profileId: string,
     docId: string,
     type: HandymanDocument['type'],
@@ -495,7 +504,7 @@ export class AdminVerificationService {
   ): Promise<boolean> {
     const documents = await this.documentRepo.findByProfileId(profileId, tx);
     return documents.some(
-      (d) => d.id !== docId && d.type === type && d.status !== DocumentStatus.REJECTED,
+      (d) => d.id !== docId && d.type === type && d.status === DocumentStatus.PENDING,
     );
   }
 
