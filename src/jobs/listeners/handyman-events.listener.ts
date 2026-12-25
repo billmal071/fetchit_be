@@ -28,12 +28,8 @@ export class HandymanEventsListener {
       await this.emailService.sendEmail({
         to: event.email,
         subject: 'Your FetchIt Handyman Account is Verified!',
-        template: 'welcome',
-        context: {
-          username: event.username,
-          message:
-            'Your handyman account has been verified. You can now start receiving service requests!',
-        },
+        template: 'handyman-verified',
+        context: { username: event.username },
       });
     } catch (error) {
       this.logger.error(
@@ -78,11 +74,8 @@ export class HandymanEventsListener {
       await this.emailService.sendEmail({
         to: event.email,
         subject: 'FetchIt Handyman Verification Update',
-        template: 'welcome',
-        context: {
-          username: event.username,
-          message: `Your handyman verification was not approved. Reason: ${event.reason}. You can resubmit your documents.`,
-        },
+        template: 'handyman-rejected',
+        context: { username: event.username, reason: event.reason },
       });
     } catch (error) {
       this.logger.error(
