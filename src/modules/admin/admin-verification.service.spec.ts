@@ -814,13 +814,27 @@ describe('AdminVerificationService', () => {
         mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
         mockProfileRepo.findById.mockResolvedValue(mockProfile);
         mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
-        mockPrisma.user.findUniqueOrThrow.mockRejectedValue(new Error('db unavailable'));
+        // The transaction client gets its own user mock, so a lookup moved
+        // outside the lock (after the commit) would be seen on the other one.
+        const txUserLookup = jest.fn().mockRejectedValue(new Error('db unavailable'));
+        mockTx.user = { findUniqueOrThrow: txUserLookup };
 
         await expect(service.reviewDocument(profileId, 'doc-1', adminUserId, dto)).rejects.toThrow(
           'db unavailable',
         );
-        // Looked up inside the lock, so the throw rolls the rejection back.
-        expect(mockPrisma.user.findUniqueOrThrow).toHaveBeenCalledTimes(1);
+        // Looked up inside the lock, after the transition was written in the
+        // same transaction, so the throw rolls the rejection back.
+        expect(txUserLookup).toHaveBeenCalledTimes(1);
+        expect(mockPrisma.user.findUniqueOrThrow).not.toHaveBeenCalled();
+        expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledWith(
+          profileId,
+          [VerificationStatus.DOCUMENTS_SUBMITTED],
+          VerificationStatus.REJECTED,
+          adminUserId,
+          'Unreadable',
+          mockProfile.updatedAt,
+          mockTx,
+        );
         expect(mockEventEmitter.emit).not.toHaveBeenCalled();
       });
 
