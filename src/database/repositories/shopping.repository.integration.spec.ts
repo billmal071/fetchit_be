@@ -339,19 +339,38 @@ suite('shopping repositories (real Postgres)', () => {
     });
 
     it('refuses an offer whose deadline passed while it waited for the request row lock', async () => {
-      const { id } = await makeRequest(loc1, [cat1], 400);
-      const holder = db.$transaction(
-        async (tx) => {
-          await tx.$queryRaw`SELECT id FROM shopping_requests WHERE id = ${id} FOR UPDATE`;
-          await new Promise((resolve) => setTimeout(resolve, 900));
-        },
-        { timeout: 5000 },
+      // The deadline is fixed at creation (the row is locked below, so it cannot be set later).
+      // 3 s is bounded on both sides: it has to cover taking the lock and parking the submit
+      // behind it on a slow runner, and the submit then waits out the rest of it inside its own
+      // transaction, which Prisma expires at 5 s (a longer margin fails with a Prisma error instead).
+      const { id, offerDeadline } = await makeRequest(loc1, [cat1], 3000);
+      const deadline = offerDeadline.getTime();
+      const holder = hold(
+        (tx) => tx.$queryRaw`SELECT id FROM shopping_requests WHERE id = ${id} FOR UPDATE`,
       );
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      const attempt = submit(id, shopperA); // blocks on FOR SHARE until the holder commits
-      await holder;
-      await expect(attempt).rejects.toBeInstanceOf(OfferRequestClosedError);
-      expect(await db.shoppingOffer.count({ where: { requestId: id } })).toBe(0);
+      let attempt: ReturnType<typeof submit> | undefined;
+      try {
+        await holder.ready; // the row lock is definitely held
+        attempt = submit(id, shopperA); // blocks on FOR SHARE until the holder commits
+        const attemptSettled = settledFlag(attempt); // observed from the start: never unhandled
+        await untilBlockedOn('shopping_requests');
+        // Proof the submit is parked on the row lock WHILE bidding is still open: a repository
+        // that read the clock before this lock would have let the bid in.
+        expect(Date.now()).toBeLessThan(deadline);
+        expect(attemptSettled()).toBe(false);
+
+        await sleep(deadline - Date.now() + 150); // now the deadline has passed
+        expect(attemptSettled()).toBe(false);
+        holder.release();
+        await holder.done;
+
+        await expect(attempt).rejects.toBeInstanceOf(OfferRequestClosedError);
+        expect(await db.shoppingOffer.count({ where: { requestId: id } })).toBe(0);
+      } finally {
+        holder.release();
+        await holder.done.catch(() => undefined);
+        await attempt?.catch(() => undefined);
+      }
     });
 
     it('expireDue moves only PENDING offers past their expiry', async () => {
