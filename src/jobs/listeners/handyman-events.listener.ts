@@ -70,7 +70,10 @@ export class HandymanEventsListener {
         );
         return;
       }
-      this.logger.log(`Handyman rejected: ${event.email}, reason: ${event.reason}`);
+      // Ids only: the reason is the admin's free text about a KYC document
+      // (it lives in the review and audit records and goes out in the notice
+      // itself), and neither it nor the email belongs in application logs.
+      this.logger.log(`Sending rejection notice for handyman profile ${event.handymanProfileId}`);
       await this.emailService.sendEmail({
         to: event.email,
         subject: 'FetchIt Handyman Verification Update',
@@ -82,7 +85,7 @@ export class HandymanEventsListener {
       });
     } catch (error) {
       this.logger.error(
-        `Failed to send rejection email to ${event.email}:`,
+        `Failed to send rejection email for handyman profile ${event.handymanProfileId}:`,
         error instanceof Error ? error.stack : error,
       );
     }

@@ -37,6 +37,8 @@ describe('AdminVerificationService', () => {
     bio: 'Experienced plumber',
     location: 'Lagos',
     verificationStatus: VerificationStatus.DOCUMENTS_SUBMITTED,
+    // Null (a profile queued before the column existed) is covered separately.
+    submittedAt: new Date(Date.now() - 3_600_000) as Date | null,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -901,6 +903,144 @@ describe('AdminVerificationService', () => {
         expect(mockEventEmitter.emit).toHaveBeenCalledWith(
           EVENTS.HANDYMAN_REJECTED,
           expect.objectContaining({ handymanProfileId: profileId }),
+        );
+      });
+
+      describe('on a profile queued before submittedAt existed (null)', () => {
+        // In-memory profile and documents, so two reviews run back to back see
+        // what the first one wrote, as they would against the database.
+        const LEGACY_UPDATED_AT = new Date(Date.now() - 86_400_000);
+        type Doc = typeof mockDocument & { reviewedAt: Date | null; rejectionReason?: string };
+        let profile: Omit<typeof mockProfile, 'verificationStatus'> & {
+          verificationStatus: VerificationStatus;
+        };
+        let docs: Doc[];
+
+        beforeEach(() => {
+          profile = { ...mockProfile, submittedAt: null, updatedAt: LEGACY_UPDATED_AT };
+          docs = [
+            { ...mockDocument, id: 'id-a', reviewedAt: null },
+            { ...mockDocument, id: 'id-b', reviewedAt: null },
+          ];
+          mockProfileRepo.findById.mockImplementation(async () => profile);
+          mockProfileRepo.bumpVersion.mockImplementation(
+            async (_id: string, previous: Date, _tx: unknown, legacySubmittedAt?: Date) => {
+              profile = {
+                ...profile,
+                updatedAt: new Date(previous.getTime() + 1),
+                submittedAt: legacySubmittedAt ?? profile.submittedAt,
+              };
+              return profile;
+            },
+          );
+          mockProfileRepo.transitionVerificationStatus.mockImplementation(async () => {
+            profile = { ...profile, verificationStatus: VerificationStatus.REJECTED };
+            return true;
+          });
+          mockDocumentRepo.findById.mockImplementation(
+            async (id: string) => docs.find((d) => d.id === id) ?? null,
+          );
+          mockDocumentRepo.findByProfileId.mockImplementation(async () => docs);
+          mockDocumentRepo.update.mockImplementation(async (id: string, data: Partial<Doc>) => {
+            const { status, rejectionReason, reviewedAt } = data;
+            docs = docs.map((d) =>
+              d.id === id ? ({ ...d, status, rejectionReason, reviewedAt } as Doc) : d,
+            );
+            return docs.find((d) => d.id === id);
+          });
+          mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+        });
+
+        const review = async (
+          docId: string,
+          status: 'APPROVED' | 'REJECTED',
+        ): Promise<{ profileUpdatedAt: Date }> =>
+          service.reviewDocument(profileId, docId, adminUserId, {
+            status,
+            ...(status === 'REJECTED' ? { rejectionReason: 'Unreadable' } : {}),
+            reviewedUpdatedAt: profile.updatedAt.toISOString(),
+          });
+
+        it('approve one ID then reject its duplicate: the profile stays under review', async () => {
+          await review('id-a', 'APPROVED');
+          // The first review recorded the submission boundary: the profile's
+          // version before any of this submission's reviews.
+          expect(mockProfileRepo.bumpVersion).toHaveBeenCalledWith(
+            profileId,
+            LEGACY_UPDATED_AT,
+            mockTx,
+            LEGACY_UPDATED_AT,
+          );
+          expect(profile.submittedAt).toEqual(LEGACY_UPDATED_AT);
+
+          await review('id-b', 'REJECTED');
+
+          expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+          expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+          expect(profile.verificationStatus).toBe(VerificationStatus.DOCUMENTS_SUBMITTED);
+          // The boundary is recorded once, not moved by later reviews.
+          expect(mockProfileRepo.bumpVersion).toHaveBeenLastCalledWith(
+            profileId,
+            expect.any(Date),
+            mockTx,
+          );
+          expect(profile.submittedAt).toEqual(LEGACY_UPDATED_AT);
+        });
+
+        it('reject one ID then approve its duplicate: the same outcome', async () => {
+          await review('id-b', 'REJECTED');
+          expect(profile.submittedAt).toEqual(LEGACY_UPDATED_AT);
+
+          await review('id-a', 'APPROVED');
+
+          expect(mockProfileRepo.transitionVerificationStatus).not.toHaveBeenCalled();
+          expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+          expect(profile.verificationStatus).toBe(VerificationStatus.DOCUMENTS_SUBMITTED);
+        });
+
+        it('still rejects the profile when the duplicate was APPROVED for an earlier submission', async () => {
+          docs = [
+            docs[0],
+            {
+              ...docs[1],
+              id: 'id-old',
+              status: 'APPROVED',
+              reviewedAt: new Date(LEGACY_UPDATED_AT.getTime() - 60_000),
+            },
+          ];
+
+          await review('id-a', 'REJECTED');
+
+          expect(mockProfileRepo.transitionVerificationStatus).toHaveBeenCalledTimes(1);
+          expect(mockProfileRepo.bumpVersion).not.toHaveBeenCalled();
+          expect(mockEventEmitter.emit).toHaveBeenCalledWith(
+            EVENTS.HANDYMAN_REJECTED,
+            expect.objectContaining({ handymanProfileId: profileId, submittedAt: null }),
+          );
+        });
+      });
+
+      it('sends the rejection notice without waiting for the access-audit write', async () => {
+        mockDocumentRepo.findById.mockResolvedValue(mockDocument);
+        mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
+        mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
+        mockPrisma.user.findUniqueOrThrow.mockResolvedValue(mockUser);
+        // The best-effort DOCUMENT_ACCESS write hangs (it has no statement timeout).
+        mockAuditService.log.mockImplementation((entry: { action: string }) =>
+          entry.action === 'DOCUMENT_ACCESS' ? new Promise(() => undefined) : Promise.resolve(),
+        );
+
+        void service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
+        for (let i = 0; i < 5; i++) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+
+        expect(mockAuditService.log).toHaveBeenCalledWith(
+          expect.objectContaining({ action: 'DOCUMENT_ACCESS', entityId: 'doc-1' }),
+        );
+        expect(mockEventEmitter.emit).toHaveBeenCalledWith(
+          EVENTS.HANDYMAN_REJECTED,
+          expect.objectContaining({ handymanProfileId: profileId, reason: 'Unreadable' }),
         );
       });
 

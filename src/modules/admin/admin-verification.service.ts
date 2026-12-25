@@ -63,7 +63,8 @@ export class AdminVerificationService {
         take: limit,
         // Oldest submission first. `submittedAt` is null on rows submitted before
         // that column existed; those are older than any dated row, so they come
-        // first, ordered by their last update.
+        // first, ordered by their last update. (Once such a row has had a
+        // document reviewed it carries that last update as its `submittedAt`.)
         orderBy: [{ submittedAt: { sort: 'asc', nulls: 'first' } }, { updatedAt: 'asc' }],
       }),
       this.prisma.handymanProfile.count({
@@ -472,18 +473,21 @@ export class AdminVerificationService {
       // Every document review changes the profile's version, so a second admin
       // holding the same reviewedUpdatedAt gets a 409 instead of silently
       // reviewing on top of this decision.
-      const touched = await this.profileRepo.bumpVersion(profileId, profile.updatedAt, tx);
+      // A profile submitted before `submittedAt` existed has no boundary to
+      // tell this submission's approvals from an earlier one's, and the stand-in
+      // used by `submissionBoundary` (`updatedAt`) moves with this very bump.
+      // So the first review of such a profile records that boundary for the
+      // rest of the submission's reviews.
+      const touched = profile.submittedAt
+        ? await this.profileRepo.bumpVersion(profileId, profile.updatedAt, tx)
+        : await this.profileRepo.bumpVersion(profileId, profile.updatedAt, tx, profile.updatedAt);
       return { updated, fileUrl, rejection: null, profileUpdatedAt: touched.updatedAt };
     });
     const { updated, fileUrl, rejection, profileUpdatedAt } = reviewed;
 
-    // Committed. Everything below is notification/access-audit work.
-    // Also a DOCUMENT_ACCESS entry, distinct from DOCUMENT_REVIEW above: an
-    // auditor filtering "every time a signed URL was issued for this
-    // document" by action type would otherwise miss this one. Best-effort,
-    // same reasoning as logDocumentAccess below.
-    await this.logDocumentAccess(adminUserId, docId);
-
+    // Committed. Everything below is notification/access-audit work. The
+    // notice goes first: the access-audit write below is awaited and has no
+    // statement timeout, so a write that hangs must not hold the notice back.
     if (rejection) {
       this.notify(
         EVENTS.HANDYMAN_REJECTED,
@@ -498,6 +502,12 @@ export class AdminVerificationService {
       );
     }
 
+    // Also a DOCUMENT_ACCESS entry, distinct from DOCUMENT_REVIEW above: an
+    // auditor filtering "every time a signed URL was issued for this
+    // document" by action type would otherwise miss this one. Best-effort,
+    // same reasoning as logDocumentAccess below.
+    await this.logDocumentAccess(adminUserId, docId);
+
     // eslint-disable-next-line @typescript-eslint/no-unused-vars -- strip the key from the response
     const { fileKey, ...rest } = updated;
     return { ...rest, fileUrl, profileUpdatedAt };
@@ -506,7 +516,7 @@ export class AdminVerificationService {
   /**
    * Whether the profile has another document of `type` besides `docId` that
    * the current submission can still be approved with: PENDING, or APPROVED
-   * during this submission (reviewed at or after `submittedAt`). So the outcome
+   * during this submission (reviewed at or after its boundary). So the outcome
    * does not depend on the order an admin reviews duplicates in. An approval
    * from an earlier submission does not count. Read with the caller's
    * transaction, under the per-profile lock.
@@ -518,17 +528,28 @@ export class AdminVerificationService {
     tx: Prisma.TransactionClient,
   ): Promise<boolean> {
     const documents = await this.documentRepo.findByProfileId(profile.id, tx);
-    const submittedAt = profile.submittedAt?.getTime();
+    const boundary = this.submissionBoundary(profile).getTime();
     return documents.some(
       (d) =>
         d.id !== docId &&
         d.type === type &&
         (d.status === DocumentStatus.PENDING ||
           (d.status === DocumentStatus.APPROVED &&
-            submittedAt !== undefined &&
             d.reviewedAt !== null &&
-            d.reviewedAt.getTime() >= submittedAt)),
+            d.reviewedAt.getTime() >= boundary)),
     );
+  }
+
+  /**
+   * The instant the profile's current submission started, for telling its
+   * document reviews from an earlier submission's. `submittedAt` when the
+   * profile has one. A profile queued before that column existed has none until
+   * its first document review records one (see `reviewDocument`); until then
+   * its `updatedAt` stands in: submitting set it, and every review of an
+   * earlier submission happened before that.
+   */
+  private submissionBoundary(profile: HandymanProfile): Date {
+    return profile.submittedAt ?? profile.updatedAt;
   }
 
   private async logDocumentAccess(adminUserId: string, documentId: string): Promise<void> {

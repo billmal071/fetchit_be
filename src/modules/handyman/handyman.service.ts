@@ -362,8 +362,11 @@ export class HandymanService {
         // The insert ran and the failure came from the COMMIT itself (dropped
         // connection, timeout): the row may or may not have committed. Ask the
         // database (outside the failed transaction, under the profile lock):
-        // delete the object only when no row references it.
-        await this.cleanupIfUnreferenced(profile.id, stored.key, error);
+        // delete the object only when no row references it. Not awaited: the
+        // check waits on the profile lock and may then delete from storage,
+        // which could outlast the HTTP deadline and replace the commit error
+        // with a 408. It handles its own failures, so it cannot reject.
+        void this.cleanupIfUnreferenced(profile.id, stored.key, error);
       } else {
         // Rolled back for certain, so the object just stored is an orphan.
         await this.cleanupStoredObject(stored.key);
@@ -437,13 +440,6 @@ export class HandymanService {
   }
 
   /**
-   * Best-effort, time-bounded storage delete for use after the database state is
-   * final. The S3 client has no request timeout, so an unbounded await could
-   * outlast the HTTP deadline and report a failure (408) for work that already
-   * committed. On timeout or error the object is logged as an orphan and the
-   * request carries on.
-   */
-  /**
    * After a failed commit of unknown outcome: delete the stored object only if
    * no handyman_documents row references it. If a row exists, or the check
    * itself fails, keep it — deleting could leave a committed row pointing at a
@@ -483,6 +479,13 @@ export class HandymanService {
     await this.cleanupStoredObject(key);
   }
 
+  /**
+   * Best-effort, time-bounded storage delete for use after the database state is
+   * final. The S3 client has no request timeout, so an unbounded await could
+   * outlast the HTTP deadline and report a failure (408) for work that already
+   * committed. On timeout or error the object is logged as an orphan and the
+   * request carries on.
+   */
   private async cleanupStoredObject(key: string): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
     const timedOut = new Promise<'timeout'>((resolve) => {
