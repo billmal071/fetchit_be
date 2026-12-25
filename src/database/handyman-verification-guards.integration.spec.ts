@@ -4,8 +4,11 @@
  * move to VERIFIED, the two handyman_documents triggers that make a
  * document review from ANY writer (here: a bare UPDATE, which is all an older
  * API worker issues) take the per-profile lock, respect a VERIFIED profile and
- * advance the profile version, and the one that makes a document INSERT or
- * DELETE take that lock and refuses it on a VERIFIED profile.
+ * advance the profile version, the one that makes a document INSERT or
+ * DELETE take that lock and refuses it on a VERIFIED profile, and the one that
+ * does the same for an UPDATE of a document's type or profile. The first block
+ * applies the migration file again to the already-migrated database, so every
+ * later test also runs against the replayed definitions.
  *
  * They insert and delete rows, so they run only when a THROWAWAY database
  * with the migrations applied is configured; otherwise they are skipped.
@@ -14,7 +17,11 @@
  *
  *   INTEGRATION_TEST_DATABASE_URL=postgresql://user@localhost:5432/scratch npx jest handyman-verification-guards.integration
  */
+import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { promisify } from 'util';
 import {
   DocumentStatus,
   DocumentType,
@@ -147,6 +154,112 @@ suite('handyman verification guards (real Postgres)', () => {
     // Profiles and documents go with their user (ON DELETE CASCADE).
     await db.user.deleteMany({ where: { id: { in: userIds } } });
     await db.$disconnect();
+  });
+
+  describe('applying the migration again (replay after an interrupted run)', () => {
+    const migrationFile = join(
+      __dirname,
+      '../../prisma/migrations/20261222120000_guard_handyman_verified/migration.sql',
+    );
+    const triggerNames = [
+      'handyman_documents_bump_profile_version',
+      'handyman_documents_guard_identity',
+      'handyman_documents_guard_membership',
+      'handyman_documents_guard_review',
+      'handyman_profiles_guard_verified',
+    ];
+    const installedTriggers = async (): Promise<string[]> => {
+      const rows = await db.$queryRaw<Array<{ tgname: string }>>`
+        SELECT t.tgname::text AS tgname FROM pg_trigger t
+        WHERE NOT t.tgisinternal AND t.tgname::text = ANY(${triggerNames})
+        ORDER BY t.tgname`;
+      return rows.map((r) => r.tgname);
+    };
+
+    /**
+     * The file's statements, one by one: comment lines dropped, then split at
+     * each ";" that is outside a dollar-quoted body ($$ ... $$, $do$ ... $do$).
+     */
+    const statements = (): string[] => {
+      const sql = readFileSync(migrationFile, 'utf8')
+        .split('\n')
+        .filter((line) => !line.trimStart().startsWith('--'))
+        .join('\n');
+      const out: string[] = [];
+      let current = '';
+      let quote: string | null = null;
+      for (const part of sql.split(/(\$[a-z_]*\$|;)/)) {
+        if (part === ';' && quote === null) {
+          if (current.trim()) out.push(current.trim());
+          current = '';
+          continue;
+        }
+        if (/^\$[a-z_]*\$$/.test(part)) {
+          if (quote === null) quote = part;
+          else if (quote === part) quote = null;
+        }
+        current += part;
+      }
+      if (current.trim()) out.push(current.trim());
+      return out;
+    };
+
+    it('succeeds through the Prisma engine and leaves each trigger installed once', async () => {
+      expect(await installedTriggers()).toEqual(triggerNames);
+
+      // The path `migrate deploy` uses for a migration file: the whole script
+      // sent as a single command. A plain CREATE TRIGGER would fail here with
+      // "trigger ... already exists".
+      await promisify(execFile)(
+        process.execPath,
+        [
+          join(__dirname, '../../node_modules/prisma/build/index.js'),
+          'db',
+          'execute',
+          '--file',
+          migrationFile,
+          '--url',
+          url!,
+        ],
+        { cwd: join(__dirname, '../..') },
+      );
+
+      expect(await installedTriggers()).toEqual(triggerNames);
+    });
+
+    it('replays without an ACCESS EXCLUSIVE lock and with every trigger present throughout', async () => {
+      const all = statements();
+      // Five functions, four row triggers, the DO block, SET and RESET.
+      expect(all).toHaveLength(12);
+      expect(all.some((sql) => /^DROP\b/i.test(sql))).toBe(false);
+
+      const modes = await db.$transaction(
+        async (tx) => {
+          for (const sql of all) {
+            await tx.$executeRawUnsafe(sql);
+            const present = await tx.$queryRaw<Array<{ n: number }>>`
+              SELECT count(*)::int AS n FROM pg_trigger t
+              WHERE NOT t.tgisinternal AND t.tgname::text = ANY(${triggerNames})`;
+            expect(present[0].n).toBe(triggerNames.length);
+          }
+          return tx.$queryRaw<Array<{ relname: string; mode: string }>>`
+            SELECT c.relname::text AS relname, l.mode FROM pg_locks l
+            JOIN pg_class c ON c.oid = l.relation
+            WHERE l.pid = pg_backend_pid() AND l.granted
+              AND c.relname IN ('handyman_profiles', 'handyman_documents')`;
+        },
+        { timeout: 30_000 },
+      );
+
+      // The DDL lock a first run takes (blocks writes, not reads), and
+      // nothing stronger on either table.
+      for (const table of ['handyman_profiles', 'handyman_documents']) {
+        const held = modes.filter((m) => m.relname === table).map((m) => m.mode);
+        expect(held).toContain('ShareRowExclusiveLock');
+        expect(held).not.toContain('AccessExclusiveLock');
+      }
+      expect(await installedTriggers()).toEqual(triggerNames);
+    });
   });
 
   describe('move to VERIFIED', () => {
@@ -584,5 +697,177 @@ suite('handyman verification guards (real Postgres)', () => {
         }
       },
     );
+  });
+
+  describe("an update of a document's type or profile (what the approval rule counts)", () => {
+    const loadDocument = (docId: string) =>
+      db.handymanDocument.findUniqueOrThrow({ where: { id: docId } });
+    const retype = (docId: string, type: DocumentType): Promise<unknown> =>
+      db.handymanDocument.update({ where: { id: docId }, data: { type } });
+    const repoint = (docId: string, profileId: string): Promise<unknown> =>
+      db.handymanDocument.update({
+        where: { id: docId },
+        data: { handymanProfileId: profileId },
+      });
+
+    it('refuses changing the type of a document of a VERIFIED profile', async () => {
+      const { profileId, idDoc } = await makeProfile(
+        VerificationStatus.VERIFIED,
+        DocumentStatus.APPROVED,
+      );
+      const before = await loadProfile(profileId);
+
+      await expect(retype(idDoc, DocumentType.PROOF_OF_ADDRESS)).rejects.toThrow(
+        /cannot change type or profile/,
+      );
+
+      expect((await loadDocument(idDoc)).type).toBe(DocumentType.GOVERNMENT_ID);
+      expect((await loadProfile(profileId)).updatedAt).toEqual(before.updatedAt);
+    });
+
+    it('refuses moving a document away from a VERIFIED profile', async () => {
+      const source = await makeProfile(VerificationStatus.VERIFIED, DocumentStatus.APPROVED);
+      const target = await makeProfile(
+        VerificationStatus.DOCUMENTS_SUBMITTED,
+        DocumentStatus.PENDING,
+      );
+
+      await expect(repoint(source.idDoc, target.profileId)).rejects.toThrow(
+        /cannot change type or profile/,
+      );
+
+      expect((await loadDocument(source.idDoc)).handymanProfileId).toBe(source.profileId);
+    });
+
+    it('refuses moving a document onto a VERIFIED profile', async () => {
+      const source = await makeProfile(
+        VerificationStatus.DOCUMENTS_SUBMITTED,
+        DocumentStatus.PENDING,
+      );
+      const target = await makeProfile(VerificationStatus.VERIFIED, DocumentStatus.APPROVED);
+
+      await expect(repoint(source.idDoc, target.profileId)).rejects.toThrow(
+        /cannot change type or profile/,
+      );
+
+      expect((await loadDocument(source.idDoc)).handymanProfileId).toBe(source.profileId);
+    });
+
+    it('allows both while neither profile is VERIFIED', async () => {
+      const source = await makeProfile(
+        VerificationStatus.DOCUMENTS_SUBMITTED,
+        DocumentStatus.PENDING,
+      );
+      const target = await makeProfile(VerificationStatus.REJECTED, DocumentStatus.PENDING);
+
+      await retype(source.idDoc, DocumentType.PROOF_OF_ADDRESS);
+      await repoint(source.idDoc, target.profileId);
+
+      const doc = await loadDocument(source.idDoc);
+      expect(doc.type).toBe(DocumentType.PROOF_OF_ADDRESS);
+      expect(doc.handymanProfileId).toBe(target.profileId);
+    });
+
+    it('still allows a storage-field update on a document of a VERIFIED profile', async () => {
+      const { profileId, idDoc } = await makeProfile(
+        VerificationStatus.VERIFIED,
+        DocumentStatus.APPROVED,
+      );
+      const before = await loadProfile(profileId);
+
+      await db.handymanDocument.update({
+        where: { id: idDoc },
+        data: { fileKey: `test/${run}/rehomed`, fileName: 'rehomed.jpg' },
+      });
+      // Writing the same type and profile back is not a change either.
+      await db.$executeRaw`
+        UPDATE handyman_documents
+        SET type = type, handyman_profile_id = handyman_profile_id, file_name = 'rehomed-2.jpg'
+        WHERE id = ${idDoc}`;
+
+      const doc = await loadDocument(idDoc);
+      expect(doc.fileKey).toBe(`test/${run}/rehomed`);
+      expect(doc.fileName).toBe('rehomed-2.jpg');
+      expect(doc.status).toBe(DocumentStatus.APPROVED);
+      expect((await loadProfile(profileId)).updatedAt).toEqual(before.updatedAt);
+    });
+
+    it('makes an unlocked re-point wait for an approval in flight, then refuses it', async () => {
+      const source = await makeProfile(
+        VerificationStatus.DOCUMENTS_SUBMITTED,
+        DocumentStatus.APPROVED,
+      );
+      const target = await makeProfile(
+        VerificationStatus.DOCUMENTS_SUBMITTED,
+        DocumentStatus.PENDING,
+      );
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let locked!: (pid: number) => void;
+      const lockHeld = new Promise<number>((resolve) => (locked = resolve));
+
+      const approval = withProfileLock(source.profileId, async (tx) => {
+        locked(await backendPid(tx));
+        await gate;
+        return profiles.transitionVerificationStatus(
+          source.profileId,
+          [VerificationStatus.DOCUMENTS_SUBMITTED],
+          VerificationStatus.VERIFIED,
+          undefined,
+          null,
+          undefined,
+          tx,
+        );
+      });
+      let change: Promise<string | Error> | undefined;
+      try {
+        const approvalPid = await lockHeld;
+
+        let started!: (pid: number) => void;
+        const changeStarted = new Promise<number>((resolve) => (started = resolve));
+        let statementReturned = false;
+        change = db
+          .$transaction(
+            async (tx) => {
+              started(await backendPid(tx));
+              await tx.handymanDocument.update({
+                where: { id: source.idDoc },
+                data: { handymanProfileId: target.profileId },
+              });
+              statementReturned = true;
+            },
+            { timeout: 30_000 },
+          )
+          .then(
+            () => 'committed',
+            (error: Error) => error,
+          );
+        const changePid = await Promise.race([
+          changeStarted,
+          change.then((outcome) =>
+            Promise.reject(new Error(`re-point ended early: ${String(outcome)}`)),
+          ),
+        ]);
+
+        await untilBlockedBy(changePid, approvalPid);
+        expect(statementReturned).toBe(false);
+
+        release();
+        await expect(approval).resolves.toBe(true);
+
+        const outcome = await change;
+        expect(outcome).toBeInstanceOf(Error);
+        expect((outcome as Error).message).toMatch(/cannot change type or profile/);
+        expect((await loadDocument(source.idDoc)).handymanProfileId).toBe(source.profileId);
+        expect((await loadProfile(source.profileId)).verificationStatus).toBe(
+          VerificationStatus.VERIFIED,
+        );
+      } finally {
+        release();
+        await approval.catch(() => undefined);
+        await change;
+      }
+    });
   });
 });

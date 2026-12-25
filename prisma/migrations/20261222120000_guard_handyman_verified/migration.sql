@@ -1,5 +1,5 @@
--- Bound the wait for the table locks. Each CREATE TRIGGER below queues for a
--- SHARE ROW EXCLUSIVE lock on its table (handyman_profiles, then
+-- Bound the wait for the table locks. Each CREATE [OR REPLACE] TRIGGER below
+-- queues for a SHARE ROW EXCLUSIVE lock on its table (handyman_profiles, then
 -- handyman_documents). That lock conflicts with every INSERT/UPDATE/DELETE, so
 -- behind a long-running transaction that has written to either table the DDL
 -- waits, and while it waits every later KYC write to that table queues behind
@@ -11,15 +11,25 @@
 -- at the end of the file puts the session default back in the same
 -- transaction, so the 5s bound does not outlive the migration on a
 -- connection that is reused (the deploy migrates through a pooled endpoint).
--- Prisma records a failed migration, though, and a plain re-run of
--- `migrate deploy` refuses to continue (P3009) until that record is resolved:
--- confirm none of the four triggers exists,
---   SELECT tgname FROM pg_trigger WHERE tgname IN ('handyman_profiles_guard_verified',
---     'handyman_documents_guard_review', 'handyman_documents_bump_profile_version',
---     'handyman_documents_guard_membership');
--- then, against the same DATABASE_URL, run
+--
+-- The file is replayable: applying it to a database that already has some or
+-- all of its functions and triggers succeeds and leaves the same definitions.
+-- Functions use CREATE OR REPLACE FUNCTION and the row triggers CREATE OR
+-- REPLACE TRIGGER (Postgres 14+), which swaps the definition in place under
+-- the same SHARE ROW EXCLUSIVE lock as a plain CREATE TRIGGER. A constraint
+-- trigger cannot use OR REPLACE, so the one below is created only if it is
+-- missing. Nothing is dropped: DROP TRIGGER needs an ACCESS EXCLUSIVE lock on
+-- the table, which would also block reads, and would leave the trigger absent
+-- until the CREATE; this way no guard is ever absent during a replay and the
+-- lock reasoning above is the same for a first run and a replay.
+--
+-- Recovery is therefore the same after ANY failure, whether the statements
+-- rolled back (lock timeout) or the run was interrupted after Postgres
+-- committed them but before Prisma recorded the migration as finished.
+-- Prisma keeps a failed record and `migrate deploy` refuses to continue
+-- (P3009) until it is resolved: against the same DATABASE_URL, run
 --   pnpm exec prisma migrate resolve --rolled-back 20261222120000_guard_handyman_verified
--- and re-run the deploy.
+-- and re-run the deploy. There is no need to check which triggers exist.
 SET lock_timeout = '5s';
 
 -- Database-level backstop for the handyman approval rule, so a write from an
@@ -54,7 +64,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER handyman_profiles_guard_verified
+CREATE OR REPLACE TRIGGER handyman_profiles_guard_verified
   BEFORE UPDATE OF verification_status ON handyman_profiles
   FOR EACH ROW EXECUTE FUNCTION handyman_profiles_guard_verified();
 
@@ -95,7 +105,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER handyman_documents_guard_review
+CREATE OR REPLACE TRIGGER handyman_documents_guard_review
   BEFORE UPDATE ON handyman_documents
   FOR EACH ROW
   WHEN (
@@ -137,16 +147,29 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE CONSTRAINT TRIGGER handyman_documents_bump_profile_version
-  AFTER UPDATE ON handyman_documents
-  DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW
-  WHEN (
-    OLD.status IS DISTINCT FROM NEW.status
-    OR OLD.rejection_reason IS DISTINCT FROM NEW.rejection_reason
-    OR OLD.reviewed_at IS DISTINCT FROM NEW.reviewed_at
-  )
-  EXECUTE FUNCTION handyman_documents_bump_profile_version();
+-- A constraint trigger has no OR REPLACE form, so on a replay the existing one
+-- is kept (its definition can only have come from this file) instead of being
+-- dropped and recreated. The function above is replaced either way.
+DO $do$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger t
+    WHERE t.tgname = 'handyman_documents_bump_profile_version'
+      AND t.tgrelid = 'handyman_documents'::regclass
+  ) THEN
+    CREATE CONSTRAINT TRIGGER handyman_documents_bump_profile_version
+      AFTER UPDATE ON handyman_documents
+      DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW
+      WHEN (
+        OLD.status IS DISTINCT FROM NEW.status
+        OR OLD.rejection_reason IS DISTINCT FROM NEW.rejection_reason
+        OR OLD.reviewed_at IS DISTINCT FROM NEW.reviewed_at
+      )
+      EXECUTE FUNCTION handyman_documents_bump_profile_version();
+  END IF;
+END;
+$do$;
 
 -- 3. The same for the SET of documents. The approval rule counts a profile's
 --    documents, and a count locks nothing: an INSERT or DELETE that commits
@@ -197,9 +220,64 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER handyman_documents_guard_membership
+CREATE OR REPLACE TRIGGER handyman_documents_guard_membership
   BEFORE INSERT OR DELETE ON handyman_documents
   FOR EACH ROW EXECUTE FUNCTION handyman_documents_guard_membership();
+
+-- 4. The same for WHICH document counts for WHICH profile. A document's type
+--    and its profile are inputs of the approval rule too, and an UPDATE that
+--    changes either one changes no review field and is no INSERT or DELETE,
+--    so none of the triggers above sees it: re-typing an approved government
+--    ID, or re-pointing it at another profile, would leave a VERIFIED profile
+--    without a required approval (and re-pointing a PENDING document at a
+--    VERIFIED profile would leave that one with a pending document). So an
+--    UPDATE that changes type or handyman_profile_id takes the profile row
+--    lock of the old and of the new parent and is refused while either one is
+--    VERIFIED. No application version issues such an UPDATE; this only fires
+--    for manual SQL or a future writer.
+--
+--    Only those two columns are watched. An UPDATE of anything else (file_key,
+--    file_name, ...) on a VERIFIED profile's document does not fire this
+--    trigger and stays allowed.
+--
+--    When two profiles are involved their rows are locked in id order,
+--    whichever is the old and whichever the new one, so two opposite re-points
+--    cannot deadlock on the profile rows. BEFORE ROW triggers fire in name
+--    order and this one sorts before handyman_documents_guard_review, so for an
+--    UPDATE that also changes a review field both locks are taken here, in
+--    that order, and the review trigger then re-locks a row already held.
+--    A profile id that does not exist locks nothing and is left to the
+--    foreign key.
+CREATE OR REPLACE FUNCTION handyman_documents_guard_identity() RETURNS trigger AS $$
+DECLARE
+  parent record;
+BEGIN
+  FOR parent IN
+    SELECT p.id, p.verification_status::text AS verification_status
+    FROM handyman_profiles p
+    WHERE p.id IN (OLD.handyman_profile_id, NEW.handyman_profile_id)
+    ORDER BY p.id
+    FOR NO KEY UPDATE
+  LOOP
+    IF parent.verification_status = 'VERIFIED' THEN
+      RAISE EXCEPTION
+        'handyman document % cannot change type or profile: profile % is VERIFIED',
+        NEW.id, parent.id
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER handyman_documents_guard_identity
+  BEFORE UPDATE ON handyman_documents
+  FOR EACH ROW
+  WHEN (
+    OLD.type IS DISTINCT FROM NEW.type
+    OR OLD.handyman_profile_id IS DISTINCT FROM NEW.handyman_profile_id
+  )
+  EXECUTE FUNCTION handyman_documents_guard_identity();
 
 -- End of the bounded section (see the top of the file).
 RESET lock_timeout;
