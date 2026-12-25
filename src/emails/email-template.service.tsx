@@ -4,10 +4,13 @@ import { WelcomeEmail } from './templates/WelcomeEmail';
 import { PasswordResetEmail } from './templates/PasswordResetEmail';
 import { EmailVerificationEmail } from './templates/EmailVerificationEmail';
 import { ShopperApplicationEmail } from './templates/ShopperApplicationEmail';
+import { HandymanVerificationEmail } from './templates/HandymanVerificationEmail';
 
 export type TemplateName = 'welcome' | 'password-reset' | 'email-verification'
   | 'shopper-approved'
-  | 'shopper-needs-update';
+  | 'shopper-needs-update'
+  | 'handyman-verified'
+  | 'handyman-rejected';
 
 @Injectable()
 export class EmailTemplateService {
@@ -46,6 +49,23 @@ export class EmailTemplateService {
         return render(
           <ShopperApplicationEmail
             outcome="needs-update"
+            username={String(context.username ?? '')}
+            reason={String(context.reason ?? '')}
+          />,
+          { pretty: true },
+        );
+      case 'handyman-verified':
+        return render(
+          <HandymanVerificationEmail
+            outcome="verified"
+            username={String(context.username ?? '')}
+          />,
+          { pretty: true },
+        );
+      case 'handyman-rejected':
+        return render(
+          <HandymanVerificationEmail
+            outcome="rejected"
             username={String(context.username ?? '')}
             reason={String(context.reason ?? '')}
           />,

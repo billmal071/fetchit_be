@@ -38,7 +38,14 @@ describe('HandymanEventsListener rejection notice', () => {
     });
     await listener.handleHandymanRejected(event);
     expect(sendEmail).toHaveBeenCalledTimes(1);
-    expect(sendEmail.mock.calls[0][0].context.message).toContain('blurry ID');
+    // The rejection template with the reason as its own field: the welcome
+    // template this used to select renders neither the reason nor what to do next.
+    expect(sendEmail).toHaveBeenCalledWith({
+      to: 'h@example.com',
+      subject: 'FetchIt Handyman Verification Update',
+      template: 'handyman-rejected',
+      context: { username: 'han', reason: 'blurry ID' },
+    });
   });
 
   it('keeps the rejection reason and the email out of the application log', async () => {
@@ -65,7 +72,7 @@ describe('HandymanEventsListener rejection notice', () => {
     expect(sendEmail).toHaveBeenLastCalledWith(
       expect.objectContaining({
         to: 'h@example.com',
-        context: expect.objectContaining({ message: expect.stringContaining('blurry ID') }),
+        context: expect.objectContaining({ reason: 'blurry ID' }),
       }),
     );
   });
@@ -120,7 +127,7 @@ describe('HandymanEventsListener rejection notice', () => {
     await listener.handleHandymanRejected(event);
 
     expect(sendEmail).toHaveBeenCalledTimes(1);
-    expect(sendEmail.mock.calls[0][0].context.message).toContain('blurry ID');
+    expect(sendEmail.mock.calls[0][0].context.reason).toBe('blurry ID');
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('db unavailable'));
   });
 
@@ -147,6 +154,11 @@ describe('HandymanEventsListener rejection notice', () => {
     for (const line of logged) {
       expect(line).not.toContain('h@example.com');
     }
-    expect(sendEmail).toHaveBeenLastCalledWith(expect.objectContaining({ to: 'h@example.com' }));
+    expect(sendEmail).toHaveBeenLastCalledWith({
+      to: 'h@example.com',
+      subject: 'Your FetchIt Handyman Account is Verified!',
+      template: 'handyman-verified',
+      context: { username: 'han' },
+    });
   });
 });
