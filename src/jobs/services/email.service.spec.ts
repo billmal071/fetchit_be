@@ -73,4 +73,27 @@ describe('EmailService', () => {
       }),
     ).rejects.toThrow('send failed');
   });
+
+  it('never writes the recipient address to the log, on success or failure', async () => {
+    const logger = (service as unknown as { logger: Record<string, () => void> }).logger;
+    const spies = (['log', 'warn', 'error', 'debug', 'verbose'] as const).map((level) =>
+      jest.spyOn(logger, level).mockImplementation(() => undefined),
+    );
+    const job = {
+      to: 'jane.doe@example.com',
+      subject: 'Test',
+      template: 'welcome' as const,
+      context: { username: 'user1' },
+    };
+
+    await service.sendEmail(job);
+    emailProvider.sendEmail.mockRejectedValueOnce(new Error('provider down'));
+    await expect(service.sendEmail(job)).rejects.toThrow('provider down');
+
+    const logged = spies.flatMap((spy) => spy.mock.calls.flat()).map(String);
+    expect(logged).toContain('Email sent to j***@example.com (template: welcome)');
+    for (const line of logged) {
+      expect(line).not.toContain('jane.doe');
+    }
+  });
 });

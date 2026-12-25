@@ -55,7 +55,10 @@ const storageStub = {
 
 const auditStub = { log: jest.fn() };
 
-const profileRepo = { findByUserId: jest.fn(async () => ({ id: PROFILE_ID })) };
+const profileRepo = {
+  findByUserId: jest.fn(async () => ({ id: PROFILE_ID, verificationStatus: 'PROFILE_COMPLETE' })),
+  findById: jest.fn(async () => ({ id: PROFILE_ID, verificationStatus: 'PROFILE_COMPLETE' })),
+};
 
 /**
  * Global so the real HandymanModule resolves its collaborators exactly as it
@@ -68,7 +71,10 @@ const profileRepo = { findByUserId: jest.fn(async () => ({ id: PROFILE_ID })) };
     { provide: HANDYMAN_DOCUMENT_REPOSITORY, useValue: documentRepo },
     { provide: SERVICE_REQUEST_REPOSITORY, useValue: {} },
     { provide: SERVICE_REQUEST_APPLICATION_REPOSITORY, useValue: {} },
-    { provide: PrismaService, useValue: {} },
+    {
+      provide: PrismaService,
+      useValue: { withProfileLock: (_id: string, fn: (tx: unknown) => unknown) => fn({}) },
+    },
     { provide: StorageService, useValue: storageStub },
     { provide: AuditService, useValue: auditStub },
     { provide: FeatureFlagService, useValue: { isEnabledFor: async () => true } },
@@ -138,7 +144,10 @@ describe('Handyman document upload (HTTP)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     uploads.length = 0;
-    profileRepo.findByUserId.mockResolvedValue({ id: PROFILE_ID });
+    profileRepo.findByUserId.mockResolvedValue({
+      id: PROFILE_ID,
+      verificationStatus: 'PROFILE_COMPLETE',
+    });
     documentRepo.create.mockResolvedValue({
       id: 'doc-1',
       handymanProfileId: PROFILE_ID,

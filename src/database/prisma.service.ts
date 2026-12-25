@@ -73,7 +73,16 @@ export function buildPrismaClientConfig(
   // listens on the port, and PM2 reports the app "online" indefinitely
   // because the process never exits.
   const adapter = new PrismaNeon(
-    new Pool({ connectionString, connectionTimeoutMillis: CONNECT_TIMEOUT_MS }),
+    new Pool({
+      connectionString,
+      connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+      // Deliberately NO pool-wide client-side query_timeout: the driver rejects
+      // after the timeout WITHOUT cancelling the server statement, so a slow
+      // write could report failure yet still commit and be retried into a
+      // duplicate. Bounds that actually cancel are server-side and set per
+      // transaction in withProfileLock (SET LOCAL ...), because Neon's pooled
+      // endpoint (PgBouncer) rejects unsupported startup parameters.
+    }),
   );
 
   return { options: { adapter, log }, adapter };
@@ -130,6 +139,63 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         clearTimeout(timer);
       }
     }
+  }
+
+  /**
+   * Serialise every KYC mutation for one handyman profile.
+   *
+   * Runs `fn` in a short interactive transaction that first takes a row lock
+   * (`SELECT ... FOR NO KEY UPDATE`) on the profile. Upload, delete, submit, document
+   * review, approve and reject all go through here, so they queue per profile and
+   * each re-reads the status/documents it depends on *after* acquiring the lock.
+   *
+   * Lock ordering: this is the only lock the KYC paths take, and nothing inside
+   * `fn` may lock another profile row, so lock-order deadlocks cannot occur. Keep
+   * `fn` to DB work only: no storage, email or other network I/O while it is held.
+   * Interactive transactions are supported by the Neon driver adapter (the whole
+   * transaction is pinned to one pooled connection).
+   *
+   * Time bounds, all of which cancel or roll back on the server/Prisma side:
+   * `lock_timeout` (5s) for the lock wait, `statement_timeout` (8s) for any
+   * running statement, `idle_in_transaction_session_timeout` (10s) for a client
+   * that stops talking, and Prisma's interactive-transaction `timeout` (10s),
+   * which rolls the transaction back. There is deliberately NO caller-side
+   * deadline racing the transaction: a timer can reject while `fn` is still
+   * running and later commits, which would report failure for a committed write
+   * (and trigger cleanup of objects a committed row references). So the promise
+   * settles only with the real outcome of the transaction.
+   *
+   * Residual risk: if the connection goes silent (unresponsive socket) the
+   * request can wait until the transport gives up; the HTTP-level timeout may
+   * answer the client first even though the outcome is unknown. Postgres itself
+   * releases the row lock via idle_in_transaction_session_timeout / TCP
+   * keepalive, so a dead connection cannot hold the lock indefinitely. Callers
+   * must treat a rejection from the commit phase as "outcome unknown" (see the
+   * upload cleanup in HandymanService).
+   */
+  async withProfileLock<T>(
+    profileId: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return this.$transaction(
+      async (tx) => {
+        // Bound the wait so a stalled lock holder cannot pin pooled connections
+        // indefinitely. FOR NO KEY UPDATE serialises KYC paths just as well but
+        // does not block FK checks (FOR KEY SHARE) from other tables.
+        await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '5s'`);
+        // lock_timeout only bounds waiting for a lock. statement_timeout makes the
+        // server cancel any statement that runs longer, so a stalled query
+        // errors out, the transaction rolls back and the row lock and pooled
+        // connection are released (below the 10s transaction timeout).
+        await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '8s'`);
+        // If the client vanishes mid-transaction (dead socket), Postgres itself
+        // terminates the session after this idle period and releases the lock.
+        await tx.$executeRawUnsafe(`SET LOCAL idle_in_transaction_session_timeout = '10s'`);
+        await tx.$queryRaw`SELECT id FROM handyman_profiles WHERE id = ${profileId} FOR NO KEY UPDATE`;
+        return fn(tx);
+      },
+      { maxWait: 5_000, timeout: 10_000 },
+    );
   }
 
   async onModuleDestroy(): Promise<void> {

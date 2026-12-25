@@ -29,8 +29,8 @@ export class HandymanProfileRepository implements IHandymanProfileRepository {
     return this.prisma.handymanProfile.create({ data });
   }
 
-  async findById(id: string): Promise<HandymanProfile | null> {
-    return this.prisma.handymanProfile.findUnique({
+  async findById(id: string, tx?: Prisma.TransactionClient): Promise<HandymanProfile | null> {
+    return (tx ?? this.prisma).handymanProfile.findUnique({
       where: { id },
     });
   }
@@ -129,24 +129,52 @@ export class HandymanProfileRepository implements IHandymanProfileRepository {
     });
   }
 
+  async bumpVersion(
+    id: string,
+    previous: Date,
+    tx?: Prisma.TransactionClient,
+    legacySubmittedAt?: Date,
+  ): Promise<HandymanProfile> {
+    // Strictly later than `previous`, even within the same millisecond, so the
+    // version always changes.
+    const updatedAt = new Date(Math.max(Date.now(), previous.getTime() + 1));
+    return (tx ?? this.prisma).handymanProfile.update({
+      where: { id },
+      data: { updatedAt, ...(legacySubmittedAt ? { submittedAt: legacySubmittedAt } : {}) },
+    });
+  }
+
   async delete(id: string): Promise<void> {
     await this.prisma.handymanProfile.delete({ where: { id } });
   }
 
-  async updateVerificationStatus(
+  async transitionVerificationStatus(
     id: string,
-    status: VerificationStatus,
+    from: VerificationStatus[],
+    to: VerificationStatus,
     reviewedById?: string,
-    rejectionReason?: string,
-  ): Promise<HandymanProfile> {
-    return this.prisma.handymanProfile.update({
-      where: { id },
+    rejectionReason?: string | null,
+    expectedUpdatedAt?: Date,
+    tx?: Prisma.TransactionClient,
+  ): Promise<boolean> {
+    // The expected current status is part of the WHERE, so concurrent
+    // transitions cannot both succeed: exactly one UPDATE matches a row.
+    const { count } = await (tx ?? this.prisma).handymanProfile.updateMany({
+      where: {
+        id,
+        verificationStatus: { in: from },
+        // Optionally bound to the exact submission the caller read: a resubmit
+        // after a reject bumps updatedAt, so a stale decision no longer matches.
+        ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}),
+      },
       data: {
-        verificationStatus: status,
+        verificationStatus: to,
         reviewedById,
         rejectionReason,
-        verifiedAt: status === VerificationStatus.VERIFIED ? new Date() : undefined,
+        verifiedAt: to === VerificationStatus.VERIFIED ? new Date() : undefined,
+        submittedAt: to === VerificationStatus.DOCUMENTS_SUBMITTED ? new Date() : undefined,
       },
     });
+    return count > 0;
   }
 }

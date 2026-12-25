@@ -65,4 +65,32 @@ describe('ResendEmailProvider', () => {
       await expect(provider.sendEmail(payload)).rejects.toThrow('domain not verified');
     });
   });
+
+  it('never writes the recipient address to the log, configured or not', async () => {
+    const recipient = { ...payload, to: 'jane.doe@example.com' };
+    const logged: string[] = [];
+    const capture = (provider: ResendEmailProvider): void => {
+      const logger = (provider as unknown as { logger: Record<string, () => void> }).logger;
+      for (const level of ['log', 'warn', 'error', 'debug', 'verbose'] as const) {
+        jest.spyOn(logger, level).mockImplementation((...args: unknown[]) => {
+          logged.push(...args.map(String));
+        });
+      }
+    };
+
+    const unconfigured = await build({ apiKey: '', from: 'x@y.z' });
+    capture(unconfigured);
+    await unconfigured.sendEmail(recipient);
+
+    mockSend.mockResolvedValue({ data: { id: 'e1' }, error: null });
+    const configured = await build({ apiKey: 'key', from: 'x@y.z' });
+    capture(configured);
+    await configured.sendEmail(recipient);
+
+    expect(logged).toHaveLength(2);
+    for (const line of logged) {
+      expect(line).toContain('j***@example.com');
+      expect(line).not.toContain('jane.doe');
+    }
+  });
 });

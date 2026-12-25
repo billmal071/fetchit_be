@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Resend } from 'resend';
 import { IResendConfig } from '@/config';
 import { IEmailPayload, IEmailProvider } from '@/common/interfaces';
+import { maskEmail } from '@/common/utils';
 
 @Injectable()
 export class ResendEmailProvider implements IEmailProvider {
@@ -18,7 +19,7 @@ export class ResendEmailProvider implements IEmailProvider {
     const { to, subject, html } = payload;
 
     if (!this.resendConfig?.apiKey) {
-      this.logger.warn(`Resend not configured. Email would be sent to ${to}`);
+      this.logger.warn(`Resend not configured. Email would be sent to ${maskEmail(to)}`);
       return;
     }
 
@@ -35,6 +36,6 @@ export class ResendEmailProvider implements IEmailProvider {
       throw new Error(error.message);
     }
 
-    this.logger.log(`Email sent via Resend to ${to} (id: ${data?.id})`);
+    this.logger.log(`Email sent via Resend to ${maskEmail(to)} (id: ${data?.id})`);
   }
 }

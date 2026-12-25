@@ -17,6 +17,9 @@ export interface IHandymanProfileRepository extends IBaseRepository<
    */
   findByUserId(userId: string): Promise<HandymanProfile | null>;
 
+  /** Same as the base `findById`, optionally inside a caller's transaction. */
+  findById(id: string, tx?: Prisma.TransactionClient): Promise<HandymanProfile | null>;
+
   /**
    * Return the handyman profile for a user, creating a default UNVERIFIED
    * profile if none exists yet. Idempotent and safe under concurrent
@@ -41,14 +44,35 @@ export interface IHandymanProfileRepository extends IBaseRepository<
   findWithDocuments(id: string): Promise<HandymanProfile | null>;
 
   /**
-   * Update verification status of a handyman profile
+   * Set `updatedAt` to a value strictly later than `previous`, changing only
+   * the profile's version. Used when a document review must invalidate other
+   * admins' reviewedUpdatedAt without changing anything else on the profile.
+   *
+   * `legacySubmittedAt` is only for a profile whose `submittedAt` is null
+   * (submitted before the column existed): it is stored as the submission's
+   * `submittedAt` in the same statement.
    */
-  updateVerificationStatus(
+  bumpVersion(
     id: string,
-    status: VerificationStatus,
-    reviewedById?: string,
-    rejectionReason?: string,
+    previous: Date,
+    tx?: Prisma.TransactionClient,
+    legacySubmittedAt?: Date,
   ): Promise<HandymanProfile>;
+
+  /**
+   * Atomically move a profile from one of the `from` statuses to `to`.
+   * Returns false (and writes nothing) if the profile is not currently in one
+   * of them, e.g. because a concurrent request already moved it.
+   */
+  transitionVerificationStatus(
+    id: string,
+    from: VerificationStatus[],
+    to: VerificationStatus,
+    reviewedById?: string,
+    rejectionReason?: string | null,
+    expectedUpdatedAt?: Date,
+    tx?: Prisma.TransactionClient,
+  ): Promise<boolean>;
 }
 
 export const HANDYMAN_PROFILE_REPOSITORY = Symbol('HANDYMAN_PROFILE_REPOSITORY');
