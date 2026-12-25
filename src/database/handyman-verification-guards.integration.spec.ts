@@ -292,6 +292,114 @@ suite('handyman verification guards (real Postgres)', () => {
       });
       expect((await loadProfile(profileId)).verificationStatus).toBe(VerificationStatus.VERIFIED);
     });
+
+    it('is allowed in an explicit READ COMMITTED transaction under the profile lock', async () => {
+      const { profileId } = await makeProfile(
+        VerificationStatus.DOCUMENTS_SUBMITTED,
+        DocumentStatus.APPROVED,
+      );
+
+      await db.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM handyman_profiles WHERE id = ${profileId} FOR NO KEY UPDATE`;
+          await tx.handymanProfile.update({
+            where: { id: profileId },
+            data: { verificationStatus: VerificationStatus.VERIFIED },
+          });
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+      );
+      expect((await loadProfile(profileId)).verificationStatus).toBe(VerificationStatus.VERIFIED);
+    });
+
+    it('is allowed through the application lock helper, which runs at the default level', async () => {
+      const { profileId } = await makeProfile(
+        VerificationStatus.DOCUMENTS_SUBMITTED,
+        DocumentStatus.APPROVED,
+      );
+
+      const level = await withProfileLock(profileId, async (tx) => {
+        const rows = await tx.$queryRaw<Array<{ level: string }>>`
+          SELECT current_setting('transaction_isolation') AS level`;
+        await tx.handymanProfile.update({
+          where: { id: profileId },
+          data: { verificationStatus: VerificationStatus.VERIFIED },
+        });
+        return rows[0].level;
+      });
+
+      expect(level).toBe('read committed');
+      expect((await loadProfile(profileId)).verificationStatus).toBe(VerificationStatus.VERIFIED);
+    });
+
+    // In these levels the trigger's document count reads the transaction's
+    // first snapshot, and a removal that committed after it only locked the
+    // profile row, so nothing else would stop the approval.
+    it.each([
+      ['REPEATABLE READ', Prisma.TransactionIsolationLevel.RepeatableRead],
+      ['SERIALIZABLE', Prisma.TransactionIsolationLevel.Serializable],
+    ])(
+      'is refused in a %s transaction whose snapshot still shows a document removed since',
+      async (name, isolationLevel) => {
+        const { profileId, idDoc } = await makeProfile(
+          VerificationStatus.DOCUMENTS_SUBMITTED,
+          DocumentStatus.APPROVED,
+        );
+        const approvedTypes = (client: Prisma.TransactionClient): Promise<number> =>
+          client.handymanDocument.count({
+            where: { handymanProfileId: profileId, status: DocumentStatus.APPROVED },
+          });
+        let staleCount = -1;
+
+        await expect(
+          db.$transaction(
+            async (tx) => {
+              // The first query fixes the snapshot: both documents approved.
+              expect(await approvedTypes(tx)).toBe(2);
+
+              // Another session removes the approved government ID and commits.
+              await db.handymanDocument.delete({ where: { id: idDoc } });
+              expect(await approvedTypes(db)).toBe(1);
+
+              // The approver still sees it, and so would the trigger's count.
+              staleCount = await approvedTypes(tx);
+              await tx.$queryRaw`SELECT id FROM handyman_profiles WHERE id = ${profileId} FOR NO KEY UPDATE`;
+              await tx.handymanProfile.update({
+                where: { id: profileId },
+                data: { verificationStatus: VerificationStatus.VERIFIED },
+              });
+            },
+            { isolationLevel },
+          ),
+        ).rejects.toThrow(new RegExp(`cannot be VERIFIED in a ${name} transaction`));
+
+        expect(staleCount).toBe(2);
+        expect((await loadProfile(profileId)).verificationStatus).toBe(
+          VerificationStatus.DOCUMENTS_SUBMITTED,
+        );
+      },
+    );
+
+    it('is refused in a REPEATABLE READ transaction even when the evidence is complete', async () => {
+      const { profileId } = await makeProfile(
+        VerificationStatus.DOCUMENTS_SUBMITTED,
+        DocumentStatus.APPROVED,
+      );
+
+      await expect(
+        db.$transaction(
+          (tx) =>
+            tx.handymanProfile.update({
+              where: { id: profileId },
+              data: { verificationStatus: VerificationStatus.VERIFIED },
+            }),
+          { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+        ),
+      ).rejects.toThrow(/needs READ COMMITTED/);
+      expect((await loadProfile(profileId)).verificationStatus).toBe(
+        VerificationStatus.DOCUMENTS_SUBMITTED,
+      );
+    });
   });
 
   describe('a document review that does not manage the profile version (older worker)', () => {

@@ -41,10 +41,32 @@ SET lock_timeout = '5s';
 -- and an APPROVED selfie and no document is still PENDING. The application
 -- checks the same thing under the per-profile lock first, so this only fires
 -- for a writer that skipped that check.
+--
+-- The count below is only current in a READ COMMITTED transaction. This
+-- trigger runs after the UPDATE has taken the profile row lock, and in READ
+-- COMMITTED each query in the function takes a new snapshot, so the count sees
+-- every document INSERT, DELETE or re-type that held the lock before (triggers
+-- 3 and 4 below make those take it). In REPEATABLE READ or SERIALIZABLE the
+-- count reads the snapshot taken at the transaction's first query. A document
+-- removal that commits after that snapshot only LOCKED the profile row, it
+-- did not update it, so the approval's UPDATE gets no serialization failure
+-- and the count would still see the removed document. So the move to VERIFIED
+-- is refused outright in any other isolation level; the current setting is
+-- transaction-wide and cannot change after the first query. Every application
+-- path runs at the database default (no transaction sets an isolation level).
+-- The other direction needs no such rule: a document writer on an old snapshot
+-- locks a profile row that the approval UPDATED, which Postgres refuses with a
+-- serialization failure.
 CREATE OR REPLACE FUNCTION handyman_profiles_guard_verified() RETURNS trigger AS $$
 BEGIN
   IF NEW.verification_status = 'VERIFIED'
      AND OLD.verification_status IS DISTINCT FROM 'VERIFIED' THEN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+      RAISE EXCEPTION
+        'handyman profile % cannot be VERIFIED in a % transaction: the document check needs READ COMMITTED',
+        NEW.id, upper(current_setting('transaction_isolation'))
+        USING ERRCODE = 'check_violation';
+    END IF;
     IF (
       SELECT count(DISTINCT d.type) FROM handyman_documents d
       WHERE d.handyman_profile_id = NEW.id
