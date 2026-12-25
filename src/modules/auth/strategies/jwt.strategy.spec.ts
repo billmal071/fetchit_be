@@ -9,6 +9,13 @@ describe('JwtStrategy', () => {
   let strategy: JwtStrategy;
   let usersService: { findById: jest.Mock };
 
+  const makeStrategy = (enforceTokenCutoff?: boolean): JwtStrategy => {
+    const configService = {
+      get: jest.fn().mockReturnValue({ secret: 'a'.repeat(32), enforceTokenCutoff }),
+    } as unknown as ConfigService;
+    return new JwtStrategy(configService, usersService as unknown as UsersService);
+  };
+
   const payload: IJwtPayload = {
     sub: 'user-1',
     email: 'user@test.com',
@@ -24,11 +31,9 @@ describe('JwtStrategy', () => {
   };
 
   beforeEach(() => {
-    const configService = {
-      get: jest.fn().mockReturnValue({ secret: 'a'.repeat(32) }),
-    } as unknown as ConfigService;
     usersService = { findById: jest.fn() };
-    strategy = new JwtStrategy(configService, usersService as unknown as UsersService);
+    // Default: AUTH_ENFORCE_TOKEN_CUTOFF unset (dark launch off).
+    strategy = makeStrategy();
   });
 
   it('returns the request user when active and email-verified', async () => {
@@ -38,6 +43,72 @@ describe('JwtStrategy', () => {
       id: 'user-1',
       email: 'user@test.com',
       role: 'CUSTOMER',
+    });
+  });
+
+  describe('with AUTH_ENFORCE_TOKEN_CUTOFF off (default)', () => {
+    it('ignores tokensValidAfter, as on dev (even a token with no iat)', async () => {
+      usersService.findById.mockResolvedValue({
+        ...baseUser,
+        tokensValidAfter: new Date('2026-12-10T12:00:10Z'),
+      });
+
+      await expect(strategy.validate({ ...payload, iat: 1 })).resolves.toEqual(
+        expect.objectContaining({ id: 'user-1' }),
+      );
+      await expect(strategy.validate(payload)).resolves.toEqual(
+        expect.objectContaining({ id: 'user-1' }),
+      );
+    });
+
+    it('does exactly one user lookup per request', async () => {
+      usersService.findById.mockResolvedValue(baseUser);
+
+      await strategy.validate(payload);
+
+      expect(usersService.findById).toHaveBeenCalledTimes(1);
+      expect(usersService.findById).toHaveBeenCalledWith('user-1');
+    });
+  });
+
+  describe('with AUTH_ENFORCE_TOKEN_CUTOFF=true', () => {
+    beforeEach(() => {
+      strategy = makeStrategy(true);
+    });
+
+    it('adds no query: still exactly one user lookup', async () => {
+      usersService.findById.mockResolvedValue({ ...baseUser, tokensValidAfter: null });
+
+      await strategy.validate({ ...payload, iat: 1 });
+
+      expect(usersService.findById).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects an access token issued before tokensValidAfter (old token after Google link / reset)', async () => {
+      const bump = new Date('2026-12-10T12:00:10Z');
+      usersService.findById.mockResolvedValue({ ...baseUser, tokensValidAfter: bump });
+
+      await expect(
+        strategy.validate({ ...payload, iat: Math.floor(bump.getTime() / 1000) - 5 }),
+      ).rejects.toThrow('Token is no longer valid');
+    });
+
+    it('accepts a token issued at or after tokensValidAfter', async () => {
+      const bump = new Date('2026-12-10T12:00:10.500Z');
+      usersService.findById.mockResolvedValue({ ...baseUser, tokensValidAfter: bump });
+
+      await expect(
+        strategy.validate({ ...payload, iat: Math.floor(bump.getTime() / 1000) }),
+      ).resolves.toEqual(expect.objectContaining({ id: 'user-1' }));
+    });
+
+    it('rejects a token with no iat once a cutoff is set (fail closed)', async () => {
+      usersService.findById.mockResolvedValue({
+        ...baseUser,
+        tokensValidAfter: new Date('2026-12-10T12:00:10Z'),
+      });
+
+      await expect(strategy.validate(payload)).rejects.toThrow('Token is no longer valid');
     });
   });
 
