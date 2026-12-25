@@ -485,9 +485,9 @@ export class AdminVerificationService {
     });
     const { updated, fileUrl, rejection, profileUpdatedAt } = reviewed;
 
-    // Committed. Everything below is notification/access-audit work. The
-    // notice goes first: the access-audit write below is awaited and has no
-    // statement timeout, so a write that hangs must not hold the notice back.
+    // Committed. Everything below is notification/access-audit work, and
+    // none of it may hold the response back: it carries `profileUpdatedAt`,
+    // the version token the admin needs for the next write.
     if (rejection) {
       this.notify(
         EVENTS.HANDYMAN_REJECTED,
@@ -504,9 +504,12 @@ export class AdminVerificationService {
 
     // Also a DOCUMENT_ACCESS entry, distinct from DOCUMENT_REVIEW above: an
     // auditor filtering "every time a signed URL was issued for this
-    // document" by action type would otherwise miss this one. Best-effort,
-    // same reasoning as logDocumentAccess below.
-    await this.logDocumentAccess(adminUserId, docId);
+    // document" by action type would otherwise miss this one. Best-effort and
+    // not awaited: the write has no statement timeout, and a stalled one would
+    // otherwise time the request out after the review committed, leaving the
+    // admin without the new version token. `logDocumentAccess` catches its own
+    // failures, so there is no unhandled rejection.
+    void this.logDocumentAccess(adminUserId, docId);
 
     // eslint-disable-next-line @typescript-eslint/no-unused-vars -- strip the key from the response
     const { fileKey, ...rest } = updated;

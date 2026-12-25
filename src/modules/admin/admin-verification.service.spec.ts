@@ -1020,7 +1020,7 @@ describe('AdminVerificationService', () => {
         });
       });
 
-      it('sends the rejection notice without waiting for the access-audit write', async () => {
+      it('returns the version token and sends the rejection notice without waiting for the access-audit write', async () => {
         mockDocumentRepo.findById.mockResolvedValue(mockDocument);
         mockDocumentRepo.update.mockResolvedValue(rejectedDoc('GOVERNMENT_ID'));
         mockProfileRepo.transitionVerificationStatus.mockResolvedValue(true);
@@ -1030,11 +1030,11 @@ describe('AdminVerificationService', () => {
           entry.action === 'DOCUMENT_ACCESS' ? new Promise(() => undefined) : Promise.resolve(),
         );
 
-        void service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
-        for (let i = 0; i < 5; i++) {
-          await new Promise((resolve) => setImmediate(resolve));
-        }
+        // Resolves although the access-audit write never settles (a hang here
+        // fails the test on its timeout).
+        const result = await service.reviewDocument(profileId, 'doc-1', adminUserId, dto);
 
+        expect(result.profileUpdatedAt).toBeInstanceOf(Date);
         expect(mockAuditService.log).toHaveBeenCalledWith(
           expect.objectContaining({ action: 'DOCUMENT_ACCESS', entityId: 'doc-1' }),
         );

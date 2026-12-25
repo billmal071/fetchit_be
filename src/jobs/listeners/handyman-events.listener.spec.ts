@@ -1,5 +1,5 @@
 import { VerificationStatus } from '@prisma/client';
-import { HandymanRejectedEvent } from '@/common/events';
+import { HandymanRejectedEvent, HandymanVerifiedEvent } from '@/common/events';
 import { HandymanEventsListener } from './handyman-events.listener';
 import type { EmailService } from '../services';
 import type { IHandymanProfileRepository } from '@/database/repositories';
@@ -128,5 +128,25 @@ describe('HandymanEventsListener rejection notice', () => {
     const { sendEmail, listener } = setup(null);
     await listener.handleHandymanRejected(event);
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('keeps the email out of the application log for the verified notice too', async () => {
+    const { sendEmail, listener } = setup(null);
+    const verified = new HandymanVerifiedEvent('u1', 'p1', 'h@example.com', 'han');
+    sendEmail.mockRejectedValueOnce(new Error('smtp down'));
+    const logger = (listener as unknown as { logger: Record<string, () => void> }).logger;
+    const spies = (['log', 'warn', 'error', 'debug', 'verbose'] as const).map((level) =>
+      jest.spyOn(logger, level).mockImplementation(() => undefined),
+    );
+
+    await listener.handleHandymanVerified(verified); // delivery fails: error path
+    await listener.handleHandymanVerified(verified); // delivered
+
+    const logged = spies.flatMap((spy) => spy.mock.calls.flat()).map(String);
+    expect(logged.some((line) => line.includes('p1'))).toBe(true);
+    for (const line of logged) {
+      expect(line).not.toContain('h@example.com');
+    }
+    expect(sendEmail).toHaveBeenLastCalledWith(expect.objectContaining({ to: 'h@example.com' }));
   });
 });

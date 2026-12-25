@@ -23,7 +23,8 @@ export class HandymanEventsListener {
   @OnEvent(EVENTS.HANDYMAN_VERIFIED)
   async handleHandymanVerified(event: HandymanVerifiedEvent): Promise<void> {
     try {
-      this.logger.log(`Handyman verified: ${event.email}`);
+      // Ids only, as for the rejection notice: the address stays out of the log.
+      this.logger.log(`Handyman verified: profile ${event.handymanProfileId}`);
       await this.emailService.sendEmail({
         to: event.email,
         subject: 'Your FetchIt Handyman Account is Verified!',
@@ -36,7 +37,7 @@ export class HandymanEventsListener {
       });
     } catch (error) {
       this.logger.error(
-        `Failed to send verification email to ${event.email}:`,
+        `Failed to send verification email for handyman profile ${event.handymanProfileId}:`,
         error instanceof Error ? error.stack : error,
       );
     }
