@@ -1,15 +1,16 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
-import { UserStatus } from '@prisma/client';
-import { EmailNotVerifiedException } from '@/common/exceptions';
+import { assertAccessTokenUserValid } from '@/common/utils';
 import { IJwtPayload, IRequestUser } from '@/common/interfaces';
 import { IJwtConfig } from '@/config';
 import { UsersService } from '@/modules/users/users.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
+  private readonly enforceTokenCutoff: boolean;
+
   constructor(
     private readonly configService: ConfigService,
     private readonly usersService: UsersService,
@@ -20,26 +21,16 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       ignoreExpiration: false,
       secretOrKey: jwtConfig?.secret,
     });
+    this.enforceTokenCutoff = jwtConfig?.enforceTokenCutoff === true;
   }
 
   async validate(payload: IJwtPayload): Promise<IRequestUser> {
+    // The same single lookup as before; the cutoff reads a column of this row,
+    // so enforcing it adds no query.
     const user = await this.usersService.findById(payload.sub);
-
-    if (!user) {
-      throw new UnauthorizedException('User not found');
-    }
-
-    // An unverified user is technically not ACTIVE yet. Surface the actionable
-    // "verify your email" 403 instead of a generic "account is not active" 401,
-    // otherwise this preempts the EmailNotVerifiedException guard on routes like
-    // /users/onboard and users get an opaque auth error before verifying.
-    if (!user.emailVerified) {
-      throw new EmailNotVerifiedException();
-    }
-
-    if (user.status !== UserStatus.ACTIVE) {
-      throw new UnauthorizedException('User account is not active');
-    }
+    assertAccessTokenUserValid(user, payload.iat, {
+      enforceTokenCutoff: this.enforceTokenCutoff,
+    });
 
     return {
       id: user.id,
