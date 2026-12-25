@@ -78,6 +78,36 @@ describe('HandymanProfileRepository.transitionVerificationStatus', () => {
   });
 });
 
+describe('HandymanProfileRepository.bumpVersion', () => {
+  const update = jest.fn();
+  const repo = new HandymanProfileRepository({
+    handymanProfile: { update },
+  } as unknown as PrismaService);
+
+  beforeEach(() => update.mockReset().mockResolvedValue({ id: 'p1' }));
+
+  it('changes only updatedAt, to a value strictly later than the previous one', async () => {
+    const previous = new Date(Date.now() + 60_000);
+
+    await repo.bumpVersion('p1', previous);
+
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'p1' },
+      data: { updatedAt: new Date(previous.getTime() + 1) },
+    });
+  });
+
+  it('also records submittedAt for a profile submitted before that column existed', async () => {
+    const previous = new Date('2026-01-10T09:00:00.000Z');
+
+    await repo.bumpVersion('p1', previous, undefined, previous);
+
+    const { data } = update.mock.calls[0][0];
+    expect(data.submittedAt).toEqual(previous);
+    expect(data.updatedAt.getTime()).toBeGreaterThan(previous.getTime());
+  });
+});
+
 describe('HandymanDocumentRepository.deleteByIdAndProfileId', () => {
   const deleteMany = jest.fn();
   const repo = new HandymanDocumentRepository({

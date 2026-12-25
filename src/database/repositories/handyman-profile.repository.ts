@@ -133,11 +133,15 @@ export class HandymanProfileRepository implements IHandymanProfileRepository {
     id: string,
     previous: Date,
     tx?: Prisma.TransactionClient,
+    legacySubmittedAt?: Date,
   ): Promise<HandymanProfile> {
     // Strictly later than `previous`, even within the same millisecond, so the
     // version always changes.
     const updatedAt = new Date(Math.max(Date.now(), previous.getTime() + 1));
-    return (tx ?? this.prisma).handymanProfile.update({ where: { id }, data: { updatedAt } });
+    return (tx ?? this.prisma).handymanProfile.update({
+      where: { id },
+      data: { updatedAt, ...(legacySubmittedAt ? { submittedAt: legacySubmittedAt } : {}) },
+    });
   }
 
   async delete(id: string): Promise<void> {

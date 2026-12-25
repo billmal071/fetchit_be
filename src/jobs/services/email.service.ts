@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { IEmailProvider } from '@/common/interfaces';
+import { maskEmail } from '@/common/utils';
 import { EmailTemplateService, TemplateName } from '@/emails/email-template.service';
 import { IEmailJob } from '../queues';
 
@@ -17,7 +18,8 @@ export class EmailService {
 
     const html = await this.getEmailTemplate(template, context);
     await this.emailProvider.sendEmail({ to, subject, html });
-    this.logger.log(`Email sent to ${to}`);
+    // Masked: recipient addresses do not belong in application logs.
+    this.logger.log(`Email sent to ${maskEmail(to)} (template: ${template})`);
   }
 
   async sendWelcomeEmail(email: string, username: string): Promise<void> {

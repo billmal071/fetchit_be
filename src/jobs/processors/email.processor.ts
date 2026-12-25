@@ -3,6 +3,7 @@ import { Inject, Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { QUEUE_NAMES } from '@/common/constants';
 import { IEmailProvider } from '@/common/interfaces';
+import { maskEmail } from '@/common/utils';
 import { EmailTemplateService } from '@/emails/email-template.service';
 import { IEmailJob } from '../queues';
 
@@ -29,11 +30,11 @@ export class EmailProcessor extends WorkerHost {
   private async handleSendEmail(job: Job<IEmailJob>): Promise<void> {
     const { to, subject, template, context } = job.data;
 
-    this.logger.log(`Processing email job ${job.id}: ${subject} to ${to}`);
+    this.logger.log(`Processing email job ${job.id}: ${subject} to ${maskEmail(to)}`);
 
     const html = await this.emailTemplateService.renderTemplate(template, context);
     await this.emailProvider.sendEmail({ to, subject, html });
 
-    this.logger.log(`Email sent successfully to ${to}`);
+    this.logger.log(`Email sent successfully to ${maskEmail(to)}`);
   }
 }

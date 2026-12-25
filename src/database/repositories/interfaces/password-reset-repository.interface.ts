@@ -40,7 +40,8 @@ export interface IPasswordResetRepository extends IBaseRepository<
   invalidateUserTokens(userId: string): Promise<void>;
 
   /**
-   * Reset password and mark token as used atomically
+   * Reset password, mark token as used and revoke every refresh session,
+   * atomically and under the user row lock (see lockUserRow)
    */
   resetPasswordWithToken(tokenId: string, userId: string, hashedPassword: string): Promise<void>;
 

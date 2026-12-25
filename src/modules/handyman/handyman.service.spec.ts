@@ -634,6 +634,14 @@ describe('HandymanService', () => {
   describe('uploadDocumentFile commit outcome', () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
+    // The cleanup after a failed commit is not awaited by the request, so let
+    // it run to completion before asserting on what it did.
+    const cleanupSettled = async (): Promise<void> => {
+      for (let i = 0; i < 5; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+
     const failCommit = (): void => {
       mockProfileRepo.findByUserId.mockResolvedValue(mockProfile);
       mockProfileRepo.findById.mockResolvedValue(mockProfile);
@@ -653,6 +661,7 @@ describe('HandymanService', () => {
       await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
         'connection dropped during commit',
       );
+      await cleanupSettled();
       const uploaded = mockStorage.upload.mock.calls[0][0];
       // Checked by file key in a fresh transaction under the same profile lock, so
       // a COMMIT still in flight on the server is waited for, not raced.
@@ -672,6 +681,7 @@ describe('HandymanService', () => {
       await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
         'connection dropped during commit',
       );
+      await cleanupSettled();
       const uploaded = mockStorage.upload.mock.calls[0][0];
       expect(mockStorage.delete).toHaveBeenCalledWith(uploaded.key);
     });
@@ -684,6 +694,7 @@ describe('HandymanService', () => {
       await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
         'connection dropped during commit',
       );
+      await cleanupSettled();
       expect(mockStorage.delete).toHaveBeenCalledTimes(1);
     });
 
@@ -694,6 +705,7 @@ describe('HandymanService', () => {
       await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
         'connection dropped during commit',
       );
+      await cleanupSettled();
       expect(mockDocumentRepo.countByFileKey).not.toHaveBeenCalled();
       expect(mockStorage.delete).not.toHaveBeenCalled();
     });
@@ -705,6 +717,21 @@ describe('HandymanService', () => {
       await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
         'connection dropped during commit',
       );
+      await cleanupSettled();
+      expect(mockStorage.delete).not.toHaveBeenCalled();
+    });
+
+    it('surfaces the commit error without waiting for the row check or the storage delete', async () => {
+      failCommit();
+      // The row check never gets the profile lock: an awaited cleanup would
+      // hang the request until the HTTP deadline turned the error into a 408.
+      mockPrisma.withProfileLock.mockReturnValueOnce(new Promise(() => undefined));
+
+      await expect(service.uploadDocumentFile(userId, 'SELFIE', { buffer: png })).rejects.toThrow(
+        'connection dropped during commit',
+      );
+      await cleanupSettled();
+      expect(mockPrisma.withProfileLock).toHaveBeenCalledTimes(2);
       expect(mockStorage.delete).not.toHaveBeenCalled();
     });
   });

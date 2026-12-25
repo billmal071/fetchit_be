@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { RefreshSession } from '@prisma/client';
+import { RefreshSession, UserStatus } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
-import { IRefreshSessionRepository } from './interfaces';
+import { USER_ROW_LOCK_TX_OPTIONS, lockUserRow } from '../user-row-lock';
+import { IRefreshSessionRepository, LoginSessionResult } from './interfaces';
 
 @Injectable()
 export class RefreshSessionRepository implements IRefreshSessionRepository {
@@ -19,6 +20,38 @@ export class RefreshSessionRepository implements IRefreshSessionRepository {
         expiresAt: data.expiresAt,
       },
     });
+  }
+
+  async createForLogin(
+    data: { userId: string; tokenHash: string; expiresAt: Date },
+    authenticatedPasswordHash: string,
+  ): Promise<LoginSessionResult> {
+    return this.prisma.$transaction(async (tx) => {
+      // Same lock resetPasswordWithToken takes before changing the password.
+      await lockUserRow(tx, data.userId);
+      const current = await tx.user.findUnique({
+        where: { id: data.userId },
+        select: { password: true, status: true, emailVerified: true, deletedAt: true },
+      });
+      if (
+        !current ||
+        current.deletedAt !== null ||
+        current.password !== authenticatedPasswordHash
+      ) {
+        return 'credentials_changed';
+      }
+      if (!current.emailVerified || current.status !== UserStatus.ACTIVE) {
+        return 'not_active';
+      }
+      await tx.refreshSession.create({
+        data: {
+          user: { connect: { id: data.userId } },
+          tokenHash: data.tokenHash,
+          expiresAt: data.expiresAt,
+        },
+      });
+      return 'created';
+    }, USER_ROW_LOCK_TX_OPTIONS);
   }
 
   async findActiveByTokenHash(tokenHash: string): Promise<RefreshSession | null> {

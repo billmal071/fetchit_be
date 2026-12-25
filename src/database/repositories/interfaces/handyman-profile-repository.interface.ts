@@ -47,8 +47,17 @@ export interface IHandymanProfileRepository extends IBaseRepository<
    * Set `updatedAt` to a value strictly later than `previous`, changing only
    * the profile's version. Used when a document review must invalidate other
    * admins' reviewedUpdatedAt without changing anything else on the profile.
+   *
+   * `legacySubmittedAt` is only for a profile whose `submittedAt` is null
+   * (submitted before the column existed): it is stored as the submission's
+   * `submittedAt` in the same statement.
    */
-  bumpVersion(id: string, previous: Date, tx?: Prisma.TransactionClient): Promise<HandymanProfile>;
+  bumpVersion(
+    id: string,
+    previous: Date,
+    tx?: Prisma.TransactionClient,
+    legacySubmittedAt?: Date,
+  ): Promise<HandymanProfile>;
 
   /**
    * Atomically move a profile from one of the `from` statuses to `to`.
