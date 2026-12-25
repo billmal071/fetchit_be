@@ -1,3 +1,26 @@
+-- Bound the wait for the table locks. Each CREATE TRIGGER below queues for a
+-- SHARE ROW EXCLUSIVE lock on its table (handyman_profiles, then
+-- handyman_documents). That lock conflicts with every INSERT/UPDATE/DELETE, so
+-- behind a long-running transaction that has written to either table the DDL
+-- waits, and while it waits every later KYC write to that table queues behind
+-- it (reads do not). If a lock is not granted within 5s the migration fails,
+-- the deploy stops before the PM2 reload and the old process keeps serving.
+-- Prisma sends this file to Postgres as one multi-statement query, which runs
+-- as a single implicit transaction: a failure rolls back every statement,
+-- this SET included, and leaves nothing partial behind. On success the RESET
+-- at the end of the file puts the session default back in the same
+-- transaction, so the 5s bound does not outlive the migration on a
+-- connection that is reused (the deploy migrates through a pooled endpoint).
+-- Prisma records a failed migration, though, and a plain re-run of
+-- `migrate deploy` refuses to continue (P3009) until that record is resolved:
+-- confirm none of the three triggers exists,
+--   SELECT tgname FROM pg_trigger WHERE tgname IN ('handyman_profiles_guard_verified',
+--     'handyman_documents_guard_review', 'handyman_documents_bump_profile_version');
+-- then, against the same DATABASE_URL, run
+--   pnpm exec prisma migrate resolve --rolled-back 20261222120000_guard_handyman_verified
+-- and re-run the deploy.
+SET lock_timeout = '5s';
+
 -- Database-level backstop for the handyman approval rule, so a write from an
 -- older API worker still running during a rolling (PM2) reload cannot grant
 -- VERIFIED under the old "any one document" rule. Migrations run before the
@@ -123,3 +146,6 @@ CREATE CONSTRAINT TRIGGER handyman_documents_bump_profile_version
     OR OLD.reviewed_at IS DISTINCT FROM NEW.reviewed_at
   )
   EXECUTE FUNCTION handyman_documents_bump_profile_version();
+
+-- End of the bounded section (see the top of the file).
+RESET lock_timeout;
