@@ -339,9 +339,11 @@ suite('shopping repositories (real Postgres)', () => {
     });
 
     it('refuses an offer whose deadline passed while it waited for the request row lock', async () => {
-      // The deadline is fixed at creation (the row is locked below, so it cannot be set later);
-      // the 5 s margin has to cover taking the lock and parking the submit behind it, even on a slow runner.
-      const { id, offerDeadline } = await makeRequest(loc1, [cat1], 5000);
+      // The deadline is fixed at creation (the row is locked below, so it cannot be set later).
+      // 3 s is bounded on both sides: it has to cover taking the lock and parking the submit
+      // behind it on a slow runner, and the submit then waits out the rest of it inside its own
+      // transaction, which Prisma expires at 5 s (a longer margin fails with a Prisma error instead).
+      const { id, offerDeadline } = await makeRequest(loc1, [cat1], 3000);
       const deadline = offerDeadline.getTime();
       const holder = hold(
         (tx) => tx.$queryRaw`SELECT id FROM shopping_requests WHERE id = ${id} FOR UPDATE`,
