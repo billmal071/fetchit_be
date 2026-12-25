@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import { render } from '@react-email/render';
 import { EmailTemplateService } from './email-template.service';
 import { ShopperApplicationEmail } from './templates/ShopperApplicationEmail';
+import { HandymanVerificationEmail } from './templates/HandymanVerificationEmail';
 
 // @react-email/render uses a dynamic import that jest cannot run without
 // --experimental-vm-modules, so it is stubbed and the element handed to it is
@@ -36,6 +37,35 @@ describe('EmailTemplateService shopper templates', () => {
       outcome: 'needs-update',
       username: 'amaka',
       reason: 'Please add a market you know well.',
+    });
+  });
+});
+
+describe('EmailTemplateService handyman templates', () => {
+  const service = new EmailTemplateService();
+  const renderMock = render as jest.Mock;
+
+  const renderedElement = (): ReactElement => renderMock.mock.calls[0][0] as ReactElement;
+
+  beforeEach(() => renderMock.mockClear());
+
+  it('renders the verified email', async () => {
+    await expect(service.renderTemplate('handyman-verified', { username: 'han' })).resolves.toBe(
+      '<html/>',
+    );
+
+    expect(renderedElement().type).toBe(HandymanVerificationEmail);
+    expect(renderedElement().props).toEqual({ outcome: 'verified', username: 'han' });
+  });
+
+  it('passes the admin reason to the rejection email', async () => {
+    await service.renderTemplate('handyman-rejected', { username: 'han', reason: 'blurry ID' });
+
+    expect(renderedElement().type).toBe(HandymanVerificationEmail);
+    expect(renderedElement().props).toEqual({
+      outcome: 'rejected',
+      username: 'han',
+      reason: 'blurry ID',
     });
   });
 });
