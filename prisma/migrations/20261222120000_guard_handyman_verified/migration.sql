@@ -13,9 +13,10 @@
 -- connection that is reused (the deploy migrates through a pooled endpoint).
 -- Prisma records a failed migration, though, and a plain re-run of
 -- `migrate deploy` refuses to continue (P3009) until that record is resolved:
--- confirm none of the three triggers exists,
+-- confirm none of the four triggers exists,
 --   SELECT tgname FROM pg_trigger WHERE tgname IN ('handyman_profiles_guard_verified',
---     'handyman_documents_guard_review', 'handyman_documents_bump_profile_version');
+--     'handyman_documents_guard_review', 'handyman_documents_bump_profile_version',
+--     'handyman_documents_guard_membership');
 -- then, against the same DATABASE_URL, run
 --   pnpm exec prisma migrate resolve --rolled-back 20261222120000_guard_handyman_verified
 -- and re-run the deploy.
@@ -146,6 +147,59 @@ CREATE CONSTRAINT TRIGGER handyman_documents_bump_profile_version
     OR OLD.reviewed_at IS DISTINCT FROM NEW.reviewed_at
   )
   EXECUTE FUNCTION handyman_documents_bump_profile_version();
+
+-- 3. The same for the SET of documents. The approval rule counts a profile's
+--    documents, and a count locks nothing: an INSERT or DELETE that commits
+--    between the approval's count and its profile UPDATE would leave a VERIFIED
+--    profile with a PENDING document, or without a required approved one. So a
+--    document INSERT or DELETE takes the same profile row lock (it either
+--    commits before the approval counts, or waits for the approval) and is
+--    refused once the profile is VERIFIED. The current application already
+--    refuses both under its own lock for a VERIFIED profile (uploads and
+--    deletes are allowed only while UNVERIFIED, PROFILE_COMPLETE or REJECTED),
+--    so this only fires for a writer that skipped that check.
+--
+--    Deleting the profile itself (or its user) still cascades: by the time the
+--    ON DELETE CASCADE delete of a document runs, the parent row is already
+--    deleted by the same transaction, so the SELECT below finds no row, takes
+--    no lock and refuses nothing. An INSERT for a profile that does not exist
+--    is likewise passed on to the foreign key, which rejects it.
+--
+--    Lock order is as in 1: a DELETE from a writer that does not hold the
+--    profile lock takes the document row first and the profile row second, so
+--    it can deadlock with an application review of that same document;
+--    Postgres aborts one of the two and nothing partial is committed.
+CREATE OR REPLACE FUNCTION handyman_documents_guard_membership() RETURNS trigger AS $$
+DECLARE
+  doc handyman_documents%ROWTYPE;
+  profile_status text;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    doc := OLD;
+  ELSE
+    doc := NEW;
+  END IF;
+
+  SELECT p.verification_status::text INTO profile_status
+  FROM handyman_profiles p
+  WHERE p.id = doc.handyman_profile_id
+  FOR NO KEY UPDATE;
+
+  IF profile_status = 'VERIFIED' THEN
+    RAISE EXCEPTION
+      'handyman document % cannot be %: profile % is VERIFIED',
+      doc.id,
+      CASE TG_OP WHEN 'DELETE' THEN 'removed' ELSE 'added' END,
+      doc.handyman_profile_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN doc;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER handyman_documents_guard_membership
+  BEFORE INSERT OR DELETE ON handyman_documents
+  FOR EACH ROW EXECUTE FUNCTION handyman_documents_guard_membership();
 
 -- End of the bounded section (see the top of the file).
 RESET lock_timeout;

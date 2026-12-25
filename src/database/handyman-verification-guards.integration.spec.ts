@@ -1,10 +1,11 @@
 /**
  * Real-Postgres checks for the triggers in
  * prisma/migrations/20261222120000_guard_handyman_verified: the guard on the
- * move to VERIFIED, and the two handyman_documents triggers that make a
+ * move to VERIFIED, the two handyman_documents triggers that make a
  * document review from ANY writer (here: a bare UPDATE, which is all an older
  * API worker issues) take the per-profile lock, respect a VERIFIED profile and
- * advance the profile version.
+ * advance the profile version, and the one that makes a document INSERT or
+ * DELETE take that lock and refuses it on a VERIFIED profile.
  *
  * They insert and delete rows, so they run only when a THROWAWAY database
  * with the migrations applied is configured; otherwise they are skipped.
@@ -65,13 +66,16 @@ suite('handyman verification guards (real Postgres)', () => {
     documentStatus: DocumentStatus,
     submittedAt: Date | null = new Date(Date.now() - 3_600_000),
   ): Promise<{ profileId: string; idDoc: string; selfieDoc: string; updatedAt: Date }> => {
-    // Created in its final state: the triggers only fire on UPDATE.
+    // A VERIFIED profile accepts no new documents, so it is created under
+    // review and moved to VERIFIED below (its documents must be APPROVED).
+    const verified = verificationStatus === VerificationStatus.VERIFIED;
+    const updatedAt = new Date(Date.now() - 60_000);
     const profile = await db.handymanProfile.create({
       data: {
         userId: await makeUser(),
-        verificationStatus,
+        verificationStatus: verified ? VerificationStatus.DOCUMENTS_SUBMITTED : verificationStatus,
         submittedAt,
-        updatedAt: new Date(Date.now() - 60_000),
+        updatedAt,
         documents: {
           create: [DocumentType.GOVERNMENT_ID, DocumentType.SELFIE].map((type) => ({
             type,
@@ -83,6 +87,12 @@ suite('handyman verification guards (real Postgres)', () => {
       },
       include: { documents: true },
     });
+    if (verified) {
+      await db.handymanProfile.update({
+        where: { id: profile.id },
+        data: { verificationStatus: VerificationStatus.VERIFIED, updatedAt },
+      });
+    }
     const byType = (type: DocumentType): string =>
       profile.documents.find((d) => d.type === type)!.id;
     return {
@@ -401,5 +411,178 @@ suite('handyman verification guards (real Postgres)', () => {
         await review;
       }
     });
+  });
+
+  describe('a document insert or delete (the set of documents behind an approval)', () => {
+    const addDocument = (
+      profileId: string,
+      client: Prisma.TransactionClient = db,
+    ): Promise<{ id: string }> =>
+      client.handymanDocument.create({
+        data: {
+          handymanProfileId: profileId,
+          type: DocumentType.GOVERNMENT_ID,
+          fileKey: `test/${run}/extra-${seq++}`,
+          fileName: 'extra.jpg',
+        },
+      });
+    const documentCount = (profileId: string): Promise<number> =>
+      db.handymanDocument.count({ where: { handymanProfileId: profileId } });
+
+    it('refuses a new document on a VERIFIED profile', async () => {
+      const { profileId } = await makeProfile(VerificationStatus.VERIFIED, DocumentStatus.APPROVED);
+      const before = await loadProfile(profileId);
+
+      await expect(addDocument(profileId)).rejects.toThrow(/cannot be added/);
+
+      expect(await documentCount(profileId)).toBe(2);
+      expect((await loadProfile(profileId)).updatedAt).toEqual(before.updatedAt);
+    });
+
+    it('refuses deleting a document of a VERIFIED profile', async () => {
+      const { profileId, idDoc, selfieDoc } = await makeProfile(
+        VerificationStatus.VERIFIED,
+        DocumentStatus.APPROVED,
+      );
+
+      await expect(db.handymanDocument.delete({ where: { id: idDoc } })).rejects.toThrow(
+        /cannot be removed/,
+      );
+      await expect(
+        db.handymanDocument.deleteMany({ where: { id: selfieDoc, handymanProfileId: profileId } }),
+      ).rejects.toThrow(/cannot be removed/);
+
+      expect(await documentCount(profileId)).toBe(2);
+    });
+
+    it.each([
+      VerificationStatus.PROFILE_COMPLETE,
+      VerificationStatus.DOCUMENTS_SUBMITTED,
+      VerificationStatus.REJECTED,
+    ])('allows both on a %s profile', async (status) => {
+      const { profileId, idDoc } = await makeProfile(status, DocumentStatus.PENDING);
+
+      const added = await addDocument(profileId);
+      expect(await documentCount(profileId)).toBe(3);
+
+      await db.handymanDocument.delete({ where: { id: idDoc } });
+      await db.handymanDocument.delete({ where: { id: added.id } });
+      expect(await documentCount(profileId)).toBe(1);
+    });
+
+    it('still cascades when a VERIFIED profile is deleted', async () => {
+      const { profileId } = await makeProfile(VerificationStatus.VERIFIED, DocumentStatus.APPROVED);
+
+      await db.handymanProfile.delete({ where: { id: profileId } });
+
+      expect(await documentCount(profileId)).toBe(0);
+    });
+
+    it('still cascades when the user of a VERIFIED profile is deleted', async () => {
+      const { profileId } = await makeProfile(VerificationStatus.VERIFIED, DocumentStatus.APPROVED);
+      const { userId } = await db.handymanProfile.findUniqueOrThrow({ where: { id: profileId } });
+
+      await db.user.delete({ where: { id: userId } });
+
+      expect(await db.handymanProfile.findUnique({ where: { id: profileId } })).toBeNull();
+      expect(await documentCount(profileId)).toBe(0);
+    });
+
+    it.each([
+      ['insert', /cannot be added/],
+      ['delete', /cannot be removed/],
+    ] as const)(
+      'makes an unlocked %s wait for an approval in flight, then refuses it',
+      async (kind, refusal) => {
+        const { profileId, idDoc } = await makeProfile(
+          VerificationStatus.DOCUMENTS_SUBMITTED,
+          DocumentStatus.APPROVED,
+        );
+
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        let locked!: (pid: number) => void;
+        const lockHeld = new Promise<number>((resolve) => (locked = resolve));
+
+        // The approval: holds the per-profile lock, has counted the documents
+        // (two, both approved), and commits VERIFIED when released.
+        const approval = withProfileLock(profileId, async (tx) => {
+          locked(await backendPid(tx));
+          await gate;
+          return profiles.transitionVerificationStatus(
+            profileId,
+            [VerificationStatus.DOCUMENTS_SUBMITTED],
+            VerificationStatus.VERIFIED,
+            undefined,
+            null,
+            undefined,
+            tx,
+          );
+        });
+        let change: Promise<string | Error> | undefined;
+        try {
+          const approvalPid = await lockHeld;
+
+          // An older worker adds a (PENDING) document, or deletes the approved
+          // government ID, meanwhile. Without the trigger neither statement
+          // waits for the approval: a DELETE touches only the document row,
+          // and an INSERT's foreign key check takes a key-share lock on the
+          // profile row, which does not conflict with the approval's lock.
+          let started!: (pid: number) => void;
+          const changeStarted = new Promise<number>((resolve) => (started = resolve));
+          let statementReturned = false;
+          change = db
+            .$transaction(
+              async (tx) => {
+                started(await backendPid(tx));
+                if (kind === 'insert') {
+                  await addDocument(profileId, tx);
+                } else {
+                  await tx.handymanDocument.delete({ where: { id: idDoc } });
+                }
+                statementReturned = true;
+              },
+              { timeout: 30_000 },
+            )
+            .then(
+              () => 'committed',
+              (error: Error) => error,
+            );
+          const changePid = await Promise.race([
+            changeStarted,
+            change.then((outcome) =>
+              Promise.reject(new Error(`${kind} ended early: ${String(outcome)}`)),
+            ),
+          ]);
+
+          await untilBlockedBy(changePid, approvalPid);
+          expect(statementReturned).toBe(false);
+
+          release();
+          await expect(approval).resolves.toBe(true);
+
+          const outcome = await change;
+          expect(outcome).toBeInstanceOf(Error);
+          expect((outcome as Error).message).toMatch(refusal);
+          expect(statementReturned).toBe(false);
+          // The approval's evidence is exactly what it counted.
+          const documents = await db.handymanDocument.findMany({
+            where: { handymanProfileId: profileId },
+          });
+          expect(documents.map((d) => d.status)).toEqual([
+            DocumentStatus.APPROVED,
+            DocumentStatus.APPROVED,
+          ]);
+          expect((await loadProfile(profileId)).verificationStatus).toBe(
+            VerificationStatus.VERIFIED,
+          );
+        } finally {
+          // Never leave either transaction open if an assertion above failed.
+          release();
+          await approval.catch(() => undefined);
+          await change;
+        }
+      },
+    );
   });
 });
