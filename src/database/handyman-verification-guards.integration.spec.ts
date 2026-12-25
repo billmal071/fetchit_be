@@ -17,6 +17,7 @@ import { randomUUID } from 'crypto';
 import {
   DocumentStatus,
   DocumentType,
+  Prisma,
   PrismaClient,
   UserStatus,
   VerificationStatus,
@@ -97,8 +98,9 @@ suite('handyman verification guards (real Postgres)', () => {
     docId: string,
     status: DocumentStatus,
     reviewedById?: string,
+    client: Prisma.TransactionClient = db,
   ): Promise<unknown> =>
-    db.handymanDocument.update({
+    client.handymanDocument.update({
       where: { id: docId },
       data: {
         status,
@@ -107,6 +109,26 @@ suite('handyman verification guards (real Postgres)', () => {
         reviewedAt: new Date(),
       },
     });
+
+  const backendPid = async (client: Prisma.TransactionClient): Promise<number> => {
+    const rows = await client.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+    return rows[0].pid;
+  };
+
+  /**
+   * Resolves once the `waiter` backend is in a lock wait that the `holder`
+   * backend is blocking (pg_blocking_pids); throws if that never happens.
+   */
+  const untilBlockedBy = async (waiter: number, holder: number): Promise<void> => {
+    for (let i = 0; i < 200; i++) {
+      const rows = await db.$queryRaw<Array<{ blockers: number[] }>>`
+        SELECT pg_blocking_pids(a.pid) AS blockers FROM pg_stat_activity a
+        WHERE a.pid = CAST(${String(waiter)}::text AS integer) AND a.wait_event_type = 'Lock'`;
+      if (rows[0]?.blockers.includes(holder)) return;
+      await sleep(25);
+    }
+    throw new Error(`backend ${waiter} never waited on a lock held by backend ${holder}`);
+  };
 
   const loadProfile = (profileId: string) =>
     db.handymanProfile.findUniqueOrThrow({ where: { id: profileId } });
@@ -304,13 +326,13 @@ suite('handyman verification guards (real Postgres)', () => {
 
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
-      let locked!: () => void;
-      const lockHeld = new Promise<void>((resolve) => (locked = resolve));
+      let locked!: (pid: number) => void;
+      const lockHeld = new Promise<number>((resolve) => (locked = resolve));
 
       // The approval: holds the per-profile lock, has read the documents as
       // approved, and commits VERIFIED when released.
       const approval = withProfileLock(profileId, async (tx) => {
-        locked();
+        locked(await backendPid(tx));
         await gate;
         return profiles.transitionVerificationStatus(
           profileId,
@@ -322,28 +344,62 @@ suite('handyman verification guards (real Postgres)', () => {
           tx,
         );
       });
-      await lockHeld;
+      let review: Promise<string | Error> | undefined;
+      try {
+        const approvalPid = await lockHeld;
 
-      // An older worker rejects the only approved government ID meanwhile.
-      let settled = false;
-      const review = legacyReview(idDoc, DocumentStatus.REJECTED).then(
-        () => 'committed',
-        (error: Error) => error,
-      );
-      void review.then(() => (settled = true));
+        // An older worker rejects the only approved government ID meanwhile.
+        // Its bare UPDATE is run in an explicit transaction here (the same
+        // thing to Postgres) so the test can tell WHERE it waits: inside the
+        // UPDATE, on the row lock handyman_documents_guard_review takes, or
+        // only afterwards at COMMIT, in the deferred version bump, which also
+        // waits for the approval but lets the document change through first.
+        let started!: (pid: number) => void;
+        const reviewStarted = new Promise<number>((resolve) => (started = resolve));
+        let updateReturned = false;
+        review = db
+          .$transaction(
+            async (tx) => {
+              started(await backendPid(tx));
+              await legacyReview(idDoc, DocumentStatus.REJECTED, undefined, tx);
+              updateReturned = true;
+            },
+            { timeout: 30_000 },
+          )
+          .then(
+            () => 'committed',
+            (error: Error) => error,
+          );
+        const reviewPid = await Promise.race([
+          reviewStarted,
+          // The review never got as far as reporting its backend.
+          review.then((outcome) =>
+            Promise.reject(new Error(`review ended early: ${String(outcome)}`)),
+          ),
+        ]);
 
-      await sleep(500);
-      expect(settled).toBe(false);
+        await untilBlockedBy(reviewPid, approvalPid);
+        // Blocked by the approval with its UPDATE still running: the wait is
+        // the BEFORE trigger's lock. Without that lock the UPDATE returns and
+        // the review is found waiting at COMMIT instead, which fails here.
+        expect(updateReturned).toBe(false);
 
-      release();
-      await expect(approval).resolves.toBe(true);
+        release();
+        await expect(approval).resolves.toBe(true);
 
-      const outcome = await review;
-      expect(outcome).toBeInstanceOf(Error);
-      expect((outcome as Error).message).toMatch(/cannot change status/);
-      const doc = await db.handymanDocument.findUniqueOrThrow({ where: { id: idDoc } });
-      expect(doc.status).toBe(DocumentStatus.APPROVED);
-      expect((await loadProfile(profileId)).verificationStatus).toBe(VerificationStatus.VERIFIED);
+        const outcome = await review;
+        expect(outcome).toBeInstanceOf(Error);
+        expect((outcome as Error).message).toMatch(/cannot change status/);
+        expect(updateReturned).toBe(false);
+        const doc = await db.handymanDocument.findUniqueOrThrow({ where: { id: idDoc } });
+        expect(doc.status).toBe(DocumentStatus.APPROVED);
+        expect((await loadProfile(profileId)).verificationStatus).toBe(VerificationStatus.VERIFIED);
+      } finally {
+        // Never leave either transaction open if an assertion above failed.
+        release();
+        await approval.catch(() => undefined);
+        await review;
+      }
     });
   });
 });
