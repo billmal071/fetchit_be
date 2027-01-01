@@ -9,9 +9,10 @@ import { UserRepository } from './user.repository';
  * operation, and its races, against real Postgres.
  */
 describe('UserRepository.linkGoogleAccount', () => {
-  const GOOGLE = { googleId: 'g1', avatar: 'https://pic' };
+  const GOOGLE = { googleId: 'g1', email: 'a@b.com', avatar: 'https://pic' };
   const verifiedUser = {
     id: 'u1',
+    email: 'a@b.com',
     googleId: null,
     provider: AuthProvider.LOCAL,
     status: UserStatus.ACTIVE,
@@ -96,6 +97,7 @@ describe('UserRepository.linkGoogleAccount', () => {
     ],
     ['Google-only with no id', { ...verifiedUser, provider: 'GOOGLE' }, 'other_google_account'],
     ['deleted', { ...verifiedUser, deletedAt: new Date() }, 'not_found'],
+    ['using another email by now', { ...verifiedUser, email: 'c@d.com' }, 'not_found'],
     ['missing', null, 'not_found'],
   ])('writes nothing when the account is %s', async (_case, current, outcome) => {
     const { repository, tx } = setup(current);

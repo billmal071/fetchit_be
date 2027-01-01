@@ -44,6 +44,7 @@ export interface IUserRepository extends ISoftDeleteRepository<
    *
    * Runs in one transaction under the user row lock (see lockUserRow) and
    * decides on the row as it is under that lock:
+   * - the account must still have the email Google verified;
    * - a SUSPENDED or INACTIVE account is never linked or reactivated;
    * - an account already linked to another Google account keeps that link;
    * - if the account's email was never verified, whoever registered it has not
@@ -53,7 +54,7 @@ export interface IUserRepository extends ISoftDeleteRepository<
    */
   linkGoogleAccount(
     userId: string,
-    google: { googleId: string; avatar?: string },
+    google: { googleId: string; email: string; avatar?: string },
   ): Promise<GoogleLinkResult>;
 
   /**

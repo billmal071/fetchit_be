@@ -114,6 +114,7 @@ describe('OAuthService', () => {
 
         expect(usersService.linkGoogleAccount).toHaveBeenCalledWith('u1', {
           googleId: 'g123',
+          email: 'test@gmail.com',
           avatar: 'https://pic.url',
         });
         expect(result.tokens.accessToken).toBe('access-token');

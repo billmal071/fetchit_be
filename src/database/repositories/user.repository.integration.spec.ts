@@ -59,7 +59,7 @@ suite('UserRepository.linkGoogleAccount (real Postgres)', () => {
     });
     userIds.push(user.id);
     await addSession(user.id);
-    return { user, googleId: `g-${tag}` };
+    return { user, google: { googleId: `g-${tag}`, email: user.email } };
   };
 
   const addSession = (userId: string) =>
@@ -118,15 +118,20 @@ suite('UserRepository.linkGoogleAccount (real Postgres)', () => {
   });
 
   it('drops everything the registrant could sign in with when the email was never verified', async () => {
-    const { user, googleId } = await makeUser(UNVERIFIED);
+    const { user, google } = await makeUser(UNVERIFIED);
     const before = Date.now();
 
-    const result = await users.linkGoogleAccount(user.id, { googleId, avatar: 'https://pic' });
+    const result = await users.linkGoogleAccount(user.id, {
+      ...google,
+      avatar: 'https://pic',
+    });
 
     expect(result).toMatchObject({ outcome: 'linked', credentialsCleared: true });
     const linked = await reload(user.id);
+    // The caller gets the row as committed, including the new cutoff.
+    expect(result).toMatchObject({ user: { tokensValidAfter: linked.tokensValidAfter } });
     expect(linked).toMatchObject({
-      googleId,
+      googleId: google.googleId,
       avatar: 'https://pic',
       emailVerified: true,
       status: UserStatus.ACTIVE,
@@ -141,13 +146,13 @@ suite('UserRepository.linkGoogleAccount (real Postgres)', () => {
   });
 
   it('keeps the password, phone and sessions of a verified account', async () => {
-    const { user, googleId } = await makeUser();
+    const { user, google } = await makeUser();
 
-    const result = await users.linkGoogleAccount(user.id, { googleId });
+    const result = await users.linkGoogleAccount(user.id, google);
 
     expect(result).toMatchObject({ outcome: 'linked', credentialsCleared: false });
     expect(await reload(user.id)).toMatchObject({
-      googleId,
+      googleId: google.googleId,
       status: UserStatus.ACTIVE,
       password: PASSWORD_HASH,
       phone: user.phone,
@@ -171,22 +176,22 @@ suite('UserRepository.linkGoogleAccount (real Postgres)', () => {
       'other_google_account',
     ],
   ])('refuses %s and changes nothing', async (_case, data, outcome) => {
-    const { user, googleId } = await makeUser(data);
+    const { user, google } = await makeUser(data);
 
-    await expect(users.linkGoogleAccount(user.id, { googleId })).resolves.toEqual({ outcome });
+    await expect(users.linkGoogleAccount(user.id, google)).resolves.toEqual({ outcome });
 
     expect(await reload(user.id)).toEqual(user);
     expect(await liveSessions(user.id)).toBe(1);
   });
 
   it('sees a suspension that commits while it waits for the row', async () => {
-    const { user, googleId } = await makeUser(UNVERIFIED);
+    const { user, google } = await makeUser(UNVERIFIED);
     const holder = holdUserRow(user.id, (tx) =>
       tx.user.update({ where: { id: user.id }, data: { status: UserStatus.SUSPENDED } }),
     );
     await holder.ready;
 
-    const link = users.linkGoogleAccount(user.id, { googleId });
+    const link = users.linkGoogleAccount(user.id, google);
     await untilBlocked(1);
     holder.release();
     await holder.done;
@@ -196,11 +201,11 @@ suite('UserRepository.linkGoogleAccount (real Postgres)', () => {
   });
 
   it('refuses a password login with the old password that queued behind it', async () => {
-    const { user, googleId } = await makeUser(UNVERIFIED);
+    const { user, google } = await makeUser(UNVERIFIED);
     const holder = holdUserRow(user.id);
     await holder.ready;
 
-    const link = users.linkGoogleAccount(user.id, { googleId });
+    const link = users.linkGoogleAccount(user.id, google);
     await untilBlocked(1);
     const login = sessions.createForLogin(
       { userId: user.id, tokenHash: `${run}-${randomUUID()}`, expiresAt: inAnHour() },
@@ -216,11 +221,11 @@ suite('UserRepository.linkGoogleAccount (real Postgres)', () => {
   });
 
   it('a second callback for the same Google account does not end the session the first one created', async () => {
-    const { user, googleId } = await makeUser(UNVERIFIED);
+    const { user, google } = await makeUser(UNVERIFIED);
 
-    const first = await users.linkGoogleAccount(user.id, { googleId });
+    const first = await users.linkGoogleAccount(user.id, google);
     await addSession(user.id);
-    const second = await users.linkGoogleAccount(user.id, { googleId });
+    const second = await users.linkGoogleAccount(user.id, google);
 
     expect(first).toMatchObject({ outcome: 'linked', credentialsCleared: true });
     expect(second).toMatchObject({ outcome: 'linked', credentialsCleared: false });
@@ -228,10 +233,10 @@ suite('UserRepository.linkGoogleAccount (real Postgres)', () => {
   });
 
   it('clears the credentials exactly once under concurrent callbacks', async () => {
-    const { user, googleId } = await makeUser(UNVERIFIED);
+    const { user, google } = await makeUser(UNVERIFIED);
 
     const results = await Promise.all(
-      Array.from({ length: 4 }, () => users.linkGoogleAccount(user.id, { googleId })),
+      Array.from({ length: 4 }, () => users.linkGoogleAccount(user.id, google)),
     );
 
     expect(results.every((r) => r.outcome === 'linked')).toBe(true);

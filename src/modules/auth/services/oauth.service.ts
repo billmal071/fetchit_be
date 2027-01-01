@@ -118,6 +118,7 @@ export class OAuthService {
   private async linkToExistingUser(userId: string, googleUser: IGoogleUser): Promise<User> {
     const result = await this.usersService.linkGoogleAccount(userId, {
       googleId: googleUser.googleId,
+      email: googleUser.email,
       avatar: googleUser.picture,
     });
 

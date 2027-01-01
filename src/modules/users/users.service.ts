@@ -68,7 +68,7 @@ export class UsersService {
 
   async linkGoogleAccount(
     userId: string,
-    google: { googleId: string; avatar?: string },
+    google: { googleId: string; email: string; avatar?: string },
   ): Promise<GoogleLinkResult> {
     return this.userRepository.linkGoogleAccount(userId, google);
   }

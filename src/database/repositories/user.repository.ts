@@ -39,7 +39,7 @@ export class UserRepository implements IUserRepository {
 
   async linkGoogleAccount(
     userId: string,
-    google: { googleId: string; avatar?: string },
+    google: { googleId: string; email: string; avatar?: string },
   ): Promise<GoogleLinkResult> {
     return this.prisma.$transaction(async (tx): Promise<GoogleLinkResult> => {
       // Lock FIRST, then read: the caller's copy of the user may be stale. A
@@ -48,7 +48,8 @@ export class UserRepository implements IUserRepository {
       await lockUserRow(tx, userId);
       const current = await tx.user.findUnique({ where: { id: userId } });
 
-      if (!current || current.deletedAt !== null) {
+      // The email is the only thing tying this account to the Google one.
+      if (!current || current.deletedAt !== null || current.email !== google.email) {
         return { outcome: 'not_found' };
       }
       if (current.status === UserStatus.SUSPENDED || current.status === UserStatus.INACTIVE) {
@@ -64,6 +65,14 @@ export class UserRepository implements IUserRepository {
       }
 
       const emailUnproven = !current.emailVerified;
+      if (emailUnproven) {
+        await advanceTokensValidAfter(tx, userId);
+        await tx.refreshSession.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+
       const user = await tx.user.update({
         where: { id: userId },
         data: {
@@ -76,14 +85,6 @@ export class UserRepository implements IUserRepository {
           ...(emailUnproven && { password: null, phone: null }),
         },
       });
-
-      if (emailUnproven) {
-        await advanceTokensValidAfter(tx, userId);
-        await tx.refreshSession.updateMany({
-          where: { userId, revokedAt: null },
-          data: { revokedAt: new Date() },
-        });
-      }
 
       return { outcome: 'linked', user, credentialsCleared: emailUnproven };
     }, USER_ROW_LOCK_TX_OPTIONS);
