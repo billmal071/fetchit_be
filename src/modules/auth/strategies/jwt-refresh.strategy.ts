@@ -6,11 +6,13 @@ import { Request } from 'express';
 import { IJwtPayload } from '@/common/interfaces';
 import { IJwtConfig } from '@/config';
 import { UsersService } from '@/modules/users/users.service';
-import { hashToken } from '@/common/utils';
+import { hashToken, isIssuedBeforeCutoff } from '@/common/utils';
 import { REFRESH_SESSION_REPOSITORY, IRefreshSessionRepository } from '@/database/repositories';
 
 @Injectable()
 export class JwtRefreshStrategy extends PassportStrategy(Strategy, 'jwt-refresh') {
+  private readonly enforceTokenCutoff: boolean;
+
   constructor(
     private readonly configService: ConfigService,
     private readonly usersService: UsersService,
@@ -24,6 +26,7 @@ export class JwtRefreshStrategy extends PassportStrategy(Strategy, 'jwt-refresh'
       secretOrKey: jwtConfig?.refreshSecret,
       passReqToCallback: true,
     });
+    this.enforceTokenCutoff = jwtConfig?.enforceTokenCutoff === true;
   }
 
   async validate(
@@ -34,6 +37,13 @@ export class JwtRefreshStrategy extends PassportStrategy(Strategy, 'jwt-refresh'
     const user = await this.usersService.findById(payload.sub);
 
     if (!user) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+
+    // Whatever moves the cutoff also revokes every session, so this only
+    // catches one that was inserted just after that revoke: registration
+    // stores its session without the user row lock the others take.
+    if (this.enforceTokenCutoff && isIssuedBeforeCutoff(user, payload.iat)) {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
