@@ -18,11 +18,16 @@ import { UserRepository } from './user.repository';
 const url = process.env.INTEGRATION_TEST_DATABASE_URL ?? process.env.SHOPPING_TEST_DATABASE_URL;
 const suite = url ? describe : describe.skip;
 
+// Names this suite's connections, so that waiting for a blocked statement never
+// counts one from another suite running against the same database.
+const APP_NAME = `link-it-${randomUUID().slice(0, 8)}`;
+
 // The suite body still runs (to register skipped tests) when no URL is set.
 const withConnectionLimit = (base: string | undefined, limit: number): string | undefined => {
   if (!base) return undefined;
   const u = new URL(base);
   u.searchParams.set('connection_limit', String(limit));
+  u.searchParams.set('application_name', APP_NAME);
   return u.toString();
 };
 
@@ -96,7 +101,7 @@ suite('UserRepository.linkGoogleAccount (real Postgres)', () => {
     for (let i = 0; i < 200; i++) {
       const rows = await observer.$queryRaw<Array<{ n: bigint }>>`
         SELECT count(*) AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND wait_event_type = 'Lock'
+        WHERE application_name = ${APP_NAME} AND wait_event_type = 'Lock'
           AND query ILIKE '%FOR NO KEY UPDATE%' AND pid <> pg_backend_pid()`;
       if (Number(rows[0].n) >= n) return;
       await new Promise((resolve) => setTimeout(resolve, 25));

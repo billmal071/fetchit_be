@@ -72,17 +72,20 @@ describe('EmailTemplateService handyman templates', () => {
 });
 
 describe('EmailTemplateService Google link template', () => {
-  it('renders the Google-linked notice', async () => {
-    const renderMock = render as jest.Mock;
-    renderMock.mockClear();
+  it.each([true, false])(
+    'renders the Google-linked notice (passwordRemoved: %p)',
+    async (passwordRemoved) => {
+      const renderMock = render as jest.Mock;
+      renderMock.mockClear();
 
-    await new EmailTemplateService().renderTemplate('google-linked', {
-      username: 'amaka',
-      passwordRemoved: true,
-    });
+      await new EmailTemplateService().renderTemplate('google-linked', {
+        username: 'amaka',
+        passwordRemoved,
+      });
 
-    const element = renderMock.mock.calls[0][0] as ReactElement;
-    expect(element.type).toBe(GoogleLinkedEmail);
-    expect(element.props).toEqual({ username: 'amaka', passwordRemoved: true });
-  });
+      const element = renderMock.mock.calls[0][0] as ReactElement;
+      expect(element.type).toBe(GoogleLinkedEmail);
+      expect(element.props).toEqual({ username: 'amaka', passwordRemoved });
+    },
+  );
 });

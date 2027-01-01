@@ -26,7 +26,8 @@ const FAILED = 'http://fe/auth/oauth-error?error=oauth_failed';
 
 /**
  * Stand-in for GoogleStrategy: `?t=<jwt>` carries the Google profile, and
- * `?start` sends the browser to Google as the real one does.
+ * `?start` sends the browser to Google and `?denied=` fails with the query
+ * value as its message, both as the real one does.
  */
 @Injectable()
 class FakeGoogleStrategy extends PassportStrategy(Strategy, 'google') {
@@ -40,6 +41,10 @@ class FakeGoogleStrategy extends PassportStrategy(Strategy, 'google') {
   authenticate(req: Request, options?: unknown): void {
     if ('start' in req.query) {
       this.redirect(GOOGLE);
+      return;
+    }
+    if ('denied' in req.query) {
+      this.fail({ message: req.query.denied }, 401);
       return;
     }
     super.authenticate(req, options);
@@ -97,6 +102,8 @@ describe('Google sign-in routes (HTTP)', () => {
     ['the callback has no usable profile', 'google/callback', undefined],
     ['the strategy errors', 'google/callback', { googleId: 'g1', bad: true }],
     ['the flow could not be started', 'google', undefined],
+    ['consent is denied', 'google/callback?denied=no', undefined],
+    ['the error detail is not a string', 'google/callback?denied[toString]=x', undefined],
   ])('sends the browser to the frontend error page when %s', async (_case, path, profile) => {
     const res = await get(path, profile);
 

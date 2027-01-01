@@ -30,7 +30,7 @@ export function GoogleLinkedEmail({ username, passwordRemoved }: GoogleLinkedEma
                     You signed in with Google, so your FetchIt account is now linked to it. This
                     email address had not been verified before, so to keep your account safe we
                     removed the password and phone number it was registered with and signed out
-                    every other device.
+                    every other device. That can take a short while to reach them all.
                   </Text>
                   <Text className="mb-3 text-sm leading-6 text-gray-900">
                     You can keep signing in with Google. If you also want a password, choose
@@ -46,7 +46,7 @@ export function GoogleLinkedEmail({ username, passwordRemoved }: GoogleLinkedEma
                   <Text className="mb-3 text-sm leading-6 text-gray-900">
                     If you did not set that password yourself, someone else may have. Choose
                     &quot;Forgot password&quot; on the sign-in page to replace it. That also signs
-                    out every device.
+                    out every device, which can take a short while.
                   </Text>
                 </>
               )}

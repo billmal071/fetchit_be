@@ -13,12 +13,12 @@ export class GoogleAuthGuard extends AuthGuard('google') {
    */
   handleRequest<TUser = unknown>(err: unknown, user: TUser | false | null, info?: unknown): TUser {
     if (err || !user) {
-      const reason = (err ?? info) as { message?: unknown } | undefined;
-      // Partly taken from the callback's query string: quoted and capped so it
-      // cannot forge or flood log lines.
-      this.logger.warn(
-        `Google authentication failed: ${JSON.stringify(String(reason?.message ?? 'no profile')).slice(0, 200)}`,
-      );
+      // Can come straight from the callback's query string, where it need not
+      // even be a string. Quoted and capped so it cannot forge or flood logs.
+      const message = ((err || info) as { message?: unknown } | undefined)?.message;
+      const reason =
+        typeof message === 'string' ? JSON.stringify(message).slice(0, 200) : 'unknown';
+      this.logger.warn(`Google authentication failed: ${reason}`);
       return null as TUser;
     }
     return user;
