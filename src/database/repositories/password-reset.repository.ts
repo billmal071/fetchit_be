@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PasswordReset, Prisma } from '@prisma/client';
 import { BadRequestException } from '@/common/exceptions';
 import { ERROR_MESSAGES } from '@/common/constants';
+import { advanceTokensValidAfter } from '@/common/utils/tokens-valid-after.util';
 import { PrismaService } from '../prisma.service';
 import { USER_ROW_LOCK_TX_OPTIONS, lockUserRow } from '../user-row-lock';
 import { IPasswordResetRepository, PasswordResetWithUser } from './interfaces';
@@ -123,6 +124,10 @@ export class PasswordResetRepository implements IPasswordResetRepository {
         where: { userId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+
+      // Access tokens are not stored, so they cannot be revoked one by one:
+      // moving the cutoff is what ends the ones already issued.
+      await advanceTokensValidAfter(tx, userId);
     }, USER_ROW_LOCK_TX_OPTIONS);
   }
 

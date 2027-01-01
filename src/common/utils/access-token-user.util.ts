@@ -3,6 +3,26 @@ import { User, UserStatus } from '@prisma/client';
 import { EmailNotVerifiedException } from '@/common/exceptions';
 
 /**
+ * Whether a token (access or refresh) was issued before the user's cutoff, so
+ * a password reset or an unverified Google link has since revoked it.
+ *
+ * JWT iat is whole seconds, so compare at second granularity. Intentionally
+ * NOT rounded up: a ceil would also reject the fresh tokens a Google link
+ * itself issues within the same second as the bump. Tokens issued in that same
+ * second therefore survive; that residual window is accepted.
+ */
+export function isIssuedBeforeCutoff(
+  user: Pick<User, 'tokensValidAfter'>,
+  payloadIat: number | undefined,
+): boolean {
+  return (
+    user.tokensValidAfter !== null &&
+    user.tokensValidAfter !== undefined &&
+    (payloadIat ?? 0) < Math.floor(user.tokensValidAfter.getTime() / 1000)
+  );
+}
+
+/**
  * The checks every access-token consumer (JwtStrategy, the websocket gateway)
  * must apply on top of signature verification. Throws if the token's user must
  * not be served.
@@ -25,16 +45,7 @@ export function assertAccessTokenUserValid(
     throw new UnauthorizedException('User not found');
   }
 
-  // Tokens minted before a password reset / pre-hijack Google link are dead.
-  // JWT iat is whole seconds, so compare at second granularity. Intentionally
-  // NOT rounded up: a ceil would also reject the fresh tokens the link itself
-  // issues within the same second as the bump. Tokens issued in that same
-  // second therefore survive; that residual window is accepted.
-  if (
-    enforceTokenCutoff &&
-    user.tokensValidAfter &&
-    (payloadIat ?? 0) < Math.floor(user.tokensValidAfter.getTime() / 1000)
-  ) {
+  if (enforceTokenCutoff && isIssuedBeforeCutoff(user, payloadIat)) {
     throw new UnauthorizedException('Token is no longer valid');
   }
 
