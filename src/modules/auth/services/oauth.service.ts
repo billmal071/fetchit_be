@@ -125,6 +125,8 @@ export class OAuthService {
     switch (result.outcome) {
       case 'linked':
         break;
+      case 'already_linked':
+        return result.user;
       case 'not_active':
         throw new BadRequestException('This account is not active');
       case 'other_google_account':
@@ -133,17 +135,16 @@ export class OAuthService {
         throw new BadRequestException('Failed to create or find user');
     }
 
-    if (result.credentialsCleared) {
-      // The password this account was registered with no longer works, so say
-      // why. Fire and forget: a mail failure must not fail the sign-in.
-      this.emailService
-        .sendGoogleLinkedEmail(result.user.email, result.user.username)
-        .catch((error) => {
-          this.logger.error(
-            `Failed to send Google-linked notice for user ${result.user.id}: ${error.message}`,
-          );
-        });
-    }
+    // Either the old password stopped working, or one the owner may not have
+    // set still does (they can have verified an account someone else
+    // registered). Fire and forget: a mail failure must not fail the sign-in.
+    this.emailService
+      .sendGoogleLinkedEmail(result.user.email, result.user.username, result.credentialsCleared)
+      .catch((error) => {
+        this.logger.error(
+          `Failed to send Google-linked notice for user ${result.user.id}: ${error.message}`,
+        );
+      });
 
     this.logger.log(`Google account linked to existing user: ${result.user.id}`);
     return result.user;

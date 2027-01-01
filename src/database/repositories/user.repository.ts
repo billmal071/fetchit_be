@@ -58,7 +58,7 @@ export class UserRepository implements IUserRepository {
       if (current.googleId === google.googleId) {
         // A concurrent callback for the same Google account linked it. Nothing
         // left to do, and the session it has just created must survive.
-        return { outcome: 'linked', user: current, credentialsCleared: false };
+        return { outcome: 'already_linked', user: current };
       }
       if (current.googleId !== null || current.provider === AuthProvider.GOOGLE) {
         return { outcome: 'other_google_account' };
@@ -66,11 +66,13 @@ export class UserRepository implements IUserRepository {
 
       const emailUnproven = !current.emailVerified;
       if (emailUnproven) {
-        await advanceTokensValidAfter(tx, userId);
+        // Sessions first: a refresh can still rotate one until it is revoked,
+        // and the access token that gives out must fall behind the cutoff.
         await tx.refreshSession.updateMany({
           where: { userId, revokedAt: null },
           data: { revokedAt: new Date() },
         });
+        await advanceTokensValidAfter(tx, userId);
       }
 
       const user = await tx.user.update({

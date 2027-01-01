@@ -32,9 +32,17 @@ describe('UserRepository.linkGoogleAccount', () => {
           return current;
         }),
         update: jest.fn(async ({ data }) => ({ ...current, ...data })),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        updateMany: jest.fn(async () => {
+          calls.push('cutoff');
+          return { count: 1 };
+        }),
       },
-      refreshSession: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      refreshSession: {
+        updateMany: jest.fn(async () => {
+          calls.push('revoke');
+          return { count: 1 };
+        }),
+      },
     };
     const prisma = { $transaction: jest.fn((run: (t: typeof tx) => unknown) => run(tx)) };
     return { tx, calls, repository: new UserRepository(prisma as unknown as PrismaService) };
@@ -46,6 +54,14 @@ describe('UserRepository.linkGoogleAccount', () => {
     await repository.linkGoogleAccount('u1', GOOGLE);
 
     expect(calls).toEqual(['lock', 'read']);
+  });
+
+  it('revokes sessions before moving the cutoff', async () => {
+    const { repository, calls } = setup(unverifiedUser);
+
+    await repository.linkGoogleAccount('u1', GOOGLE);
+
+    expect(calls).toEqual(['lock', 'read', 'revoke', 'cutoff']);
   });
 
   it('removes the password, phone, sessions and older tokens of an unverified account', async () => {
@@ -114,9 +130,8 @@ describe('UserRepository.linkGoogleAccount', () => {
     const { repository, tx } = setup(linked);
 
     await expect(repository.linkGoogleAccount('u1', GOOGLE)).resolves.toEqual({
-      outcome: 'linked',
+      outcome: 'already_linked',
       user: linked,
-      credentialsCleared: false,
     });
     expect(tx.user.update).not.toHaveBeenCalled();
     expect(tx.refreshSession.updateMany).not.toHaveBeenCalled();

@@ -5,9 +5,11 @@ import { emailTailwindConfig } from '../tailwind.email.config';
 
 interface GoogleLinkedEmailProps {
   username: string;
+  /** The email was unverified until now, so the old password and sessions were dropped. */
+  passwordRemoved: boolean;
 }
 
-export function GoogleLinkedEmail({ username }: GoogleLinkedEmailProps) {
+export function GoogleLinkedEmail({ username, passwordRemoved }: GoogleLinkedEmailProps) {
   const year = new Date().getFullYear();
 
   return (
@@ -22,15 +24,32 @@ export function GoogleLinkedEmail({ username }: GoogleLinkedEmailProps) {
             </Section>
             <Section className="bg-white px-6 py-6">
               <Text className="mb-3 text-sm leading-6 text-gray-900">Hi {username},</Text>
-              <Text className="mb-3 text-sm leading-6 text-gray-900">
-                You signed in with Google, so your FetchIt account is now linked to it. This email
-                address had not been verified before, so to keep your account safe we removed the
-                password and phone number it was registered with and signed out every other device.
-              </Text>
-              <Text className="mb-3 text-sm leading-6 text-gray-900">
-                You can keep signing in with Google. If you also want a password, choose
-                &quot;Forgot password&quot; on the sign-in page to set a new one.
-              </Text>
+              {passwordRemoved ? (
+                <>
+                  <Text className="mb-3 text-sm leading-6 text-gray-900">
+                    You signed in with Google, so your FetchIt account is now linked to it. This
+                    email address had not been verified before, so to keep your account safe we
+                    removed the password and phone number it was registered with and signed out
+                    every other device.
+                  </Text>
+                  <Text className="mb-3 text-sm leading-6 text-gray-900">
+                    You can keep signing in with Google. If you also want a password, choose
+                    &quot;Forgot password&quot; on the sign-in page to set a new one.
+                  </Text>
+                </>
+              ) : (
+                <>
+                  <Text className="mb-3 text-sm leading-6 text-gray-900">
+                    You signed in with Google, so your FetchIt account is now linked to it. The
+                    password on the account still works too.
+                  </Text>
+                  <Text className="mb-3 text-sm leading-6 text-gray-900">
+                    If you did not set that password yourself, someone else may have. Choose
+                    &quot;Forgot password&quot; on the sign-in page to replace it. That also signs
+                    out every device.
+                  </Text>
+                </>
+              )}
             </Section>
             <Section className="rounded-b-xl bg-gray-50 px-6 py-4 text-center">
               <Text className="m-0 text-xs text-muted">© {year} FetchIt. All rights reserved.</Text>

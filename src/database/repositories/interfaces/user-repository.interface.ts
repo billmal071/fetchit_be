@@ -9,6 +9,8 @@ export type GoogleLinkResult =
       /** True when the email was unproven, so the old password and sessions were dropped. */
       credentialsCleared: boolean;
     }
+  /** A concurrent callback for the same Google account got here first. */
+  | { outcome: 'already_linked'; user: User }
   | { outcome: 'not_active' | 'other_google_account' | 'not_found' };
 
 /**

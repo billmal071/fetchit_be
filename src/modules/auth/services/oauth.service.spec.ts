@@ -119,7 +119,11 @@ describe('OAuthService', () => {
         });
         expect(result.tokens.accessToken).toBe('access-token');
         expect(result.isNewUser).toBe(false);
-        expect(emailService.sendGoogleLinkedEmail).not.toHaveBeenCalled();
+        expect(emailService.sendGoogleLinkedEmail).toHaveBeenCalledWith(
+          'test@gmail.com',
+          'test_abc',
+          false,
+        );
       });
 
       it('tells the owner when linking removed the old password', async () => {
@@ -130,7 +134,17 @@ describe('OAuthService', () => {
         expect(emailService.sendGoogleLinkedEmail).toHaveBeenCalledWith(
           'test@gmail.com',
           'test_abc',
+          true,
         );
+      });
+
+      it('signs in without a second notice when a concurrent callback already linked it', async () => {
+        linkTo({ outcome: 'already_linked', user: linkedUser });
+
+        const result = await service.handleGoogleLogin(mockGoogleUser);
+
+        expect(result.tokens.accessToken).toBe('access-token');
+        expect(emailService.sendGoogleLinkedEmail).not.toHaveBeenCalled();
       });
 
       it('still signs in when that notice cannot be sent', async () => {

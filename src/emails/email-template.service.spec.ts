@@ -76,10 +76,13 @@ describe('EmailTemplateService Google link template', () => {
     const renderMock = render as jest.Mock;
     renderMock.mockClear();
 
-    await new EmailTemplateService().renderTemplate('google-linked', { username: 'amaka' });
+    await new EmailTemplateService().renderTemplate('google-linked', {
+      username: 'amaka',
+      passwordRemoved: true,
+    });
 
     const element = renderMock.mock.calls[0][0] as ReactElement;
     expect(element.type).toBe(GoogleLinkedEmail);
-    expect(element.props).toEqual({ username: 'amaka' });
+    expect(element.props).toEqual({ username: 'amaka', passwordRemoved: true });
   });
 });

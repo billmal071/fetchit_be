@@ -41,7 +41,10 @@ export class EmailTemplateService {
         );
       case 'google-linked':
         return render(
-          <GoogleLinkedEmail username={String(context.username ?? '')} />,
+          <GoogleLinkedEmail
+            username={String(context.username ?? '')}
+            passwordRemoved={context.passwordRemoved === true}
+          />,
           { pretty: true },
         );
       case 'shopper-approved':

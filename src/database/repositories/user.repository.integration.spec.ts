@@ -228,7 +228,7 @@ suite('UserRepository.linkGoogleAccount (real Postgres)', () => {
     const second = await users.linkGoogleAccount(user.id, google);
 
     expect(first).toMatchObject({ outcome: 'linked', credentialsCleared: true });
-    expect(second).toMatchObject({ outcome: 'linked', credentialsCleared: false });
+    expect(second).toMatchObject({ outcome: 'already_linked', user: { id: user.id } });
     expect(await liveSessions(user.id)).toBe(1);
   });
 
@@ -239,7 +239,11 @@ suite('UserRepository.linkGoogleAccount (real Postgres)', () => {
       Array.from({ length: 4 }, () => users.linkGoogleAccount(user.id, google)),
     );
 
-    expect(results.every((r) => r.outcome === 'linked')).toBe(true);
-    expect(results.filter((r) => r.outcome === 'linked' && r.credentialsCleared)).toHaveLength(1);
+    expect(results.map((r) => r.outcome).sort()).toEqual([
+      'already_linked',
+      'already_linked',
+      'already_linked',
+      'linked',
+    ]);
   });
 });
