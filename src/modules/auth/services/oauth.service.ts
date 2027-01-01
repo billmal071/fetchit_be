@@ -2,13 +2,13 @@ import { randomUUID } from 'crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { AuthProvider, User, UserStatus } from '@prisma/client';
+import { User, UserStatus } from '@prisma/client';
 import { UsersService } from '@/modules/users/users.service';
-import { PrismaService } from '@/database/prisma.service';
 import { IAppConfig, IJwtConfig } from '@/config';
 import { IJwtPayload, ITokens } from '@/common/interfaces';
 import { BadRequestException } from '@/common/exceptions';
 import { hashToken } from '@/common/utils';
+import { EmailService } from '@/jobs/services';
 import { REFRESH_SESSION_REPOSITORY, IRefreshSessionRepository } from '@/database/repositories';
 
 export interface IGoogleUser {
@@ -33,9 +33,9 @@ export class OAuthService {
 
   constructor(
     private readonly usersService: UsersService,
-    private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly emailService: EmailService,
     @Inject(REFRESH_SESSION_REPOSITORY)
     private readonly refreshSessionRepo: IRefreshSessionRepository,
   ) {
@@ -55,19 +55,7 @@ export class OAuthService {
       const existingUser = await this.usersService.findByEmail(googleUser.email);
 
       if (existingUser) {
-        // Link Google ID to existing account
-        if (existingUser.provider === AuthProvider.GOOGLE) {
-          // This shouldn't happen, but handle it
-          throw new BadRequestException('Account already linked to a different Google account');
-        }
-
-        // Link the Google account to existing user
-        user = await this.linkGoogleAccount(
-          existingUser.id,
-          googleUser.googleId,
-          googleUser.picture,
-        );
-        this.logger.log(`Google account linked to existing user: ${googleUser.email}`);
+        user = await this.linkToExistingUser(existingUser.id, googleUser);
       } else {
         // Create new OAuth user
         const username = this.generateUsername(googleUser.email, googleUser.firstName);
@@ -80,7 +68,7 @@ export class OAuthService {
 
         user = await this.usersService.findById(newUser.id);
         isNewUser = true;
-        this.logger.log(`New OAuth user created: ${googleUser.email}`);
+        this.logger.log(`New OAuth user created: ${newUser.id}`);
       }
     }
 
@@ -122,35 +110,44 @@ export class OAuthService {
       `${this.frontendUrl}/auth/oauth-callback#accessToken=${tokens.accessToken}` +
       `&refreshToken=${tokens.refreshToken}&isNewUser=${isNewUser}`;
 
-    this.logger.log(`OAuth login successful for: ${user.email}`);
+    this.logger.log(`OAuth login successful for: ${user.id}`);
 
     return { tokens, redirectUrl, isNewUser };
   }
 
-  private async linkGoogleAccount(
-    userId: string,
-    googleId: string,
-    avatar?: string,
-  ): Promise<User> {
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        googleId,
-        avatar: avatar || undefined,
-        emailVerified: true, // Google verifies email
-        // Bug #13: without this, a user who registered by email, never
-        // verified, then signs in with Google ends up emailVerified=true
-        // but still PENDING (the schema default — regular registration
-        // never sets status, only EmailVerificationRepository's own
-        // verify flow does). That used to just mean confusing 401s later;
-        // now that login/refresh/OAuth all reject non-ACTIVE accounts,
-        // it would be a permanent "your account is suspended" lockout
-        // with no way out (resend-verification short-circuits on
-        // emailVerified already being true, so the normal unlock path
-        // never fires either).
-        status: UserStatus.ACTIVE,
-      },
+  private async linkToExistingUser(userId: string, googleUser: IGoogleUser): Promise<User> {
+    const result = await this.usersService.linkGoogleAccount(userId, {
+      googleId: googleUser.googleId,
+      email: googleUser.email,
+      avatar: googleUser.picture,
     });
+
+    switch (result.outcome) {
+      case 'linked':
+        break;
+      case 'already_linked':
+        return result.user;
+      case 'not_active':
+        throw new BadRequestException('This account is not active');
+      case 'other_google_account':
+        throw new BadRequestException('Account already linked to a different Google account');
+      case 'not_found':
+        throw new BadRequestException('Failed to create or find user');
+    }
+
+    // Either the old password stopped working, or one the owner may not have
+    // set still does (they can have verified an account someone else
+    // registered). Fire and forget: a mail failure must not fail the sign-in.
+    this.emailService
+      .sendGoogleLinkedEmail(result.user.email, result.user.username, result.credentialsCleared)
+      .catch((error) => {
+        this.logger.error(
+          `Failed to send Google-linked notice for user ${result.user.id}: ${error.message}`,
+        );
+      });
+
+    this.logger.log(`Google account linked to existing user: ${result.user.id}`);
+    return result.user;
   }
 
   private generateUsername(email: string, firstName: string): string {

@@ -38,6 +38,10 @@ export function EmailVerificationEmail({ username, verificationUrl }: EmailVerif
               <Text className="mb-3 text-sm leading-6 text-gray-900">
                 This link will expire in 24 hours.
               </Text>
+              <Text className="mb-3 text-sm leading-6 text-gray-900">
+                If you didn&apos;t create a FetchIt account, ignore this email and don&apos;t click
+                the link.
+              </Text>
               <Text className="mb-1 text-sm leading-6 text-gray-900">
                 Or copy and paste this URL into your browser:
               </Text>

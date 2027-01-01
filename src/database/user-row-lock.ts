@@ -14,7 +14,8 @@ export const USER_ROW_LOCK_TX_OPTIONS = { maxWait: 5_000, timeout: 10_000 } as c
  * and revoking every session) both take this lock first, so they serialise:
  * a login that checked the old password either commits its session before the
  * reset (and the reset then revokes it) or waits and re-reads the new hash
- * (and is refused).
+ * (and is refused). Linking a Google account (which may drop the password and
+ * every session) takes it too, for the same reason.
  *
  * FOR NO KEY UPDATE serialises those paths but does not block foreign-key
  * checks (FOR KEY SHARE) from rows that reference the user.

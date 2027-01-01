@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { OAuthService, IGoogleUser } from './oauth.service';
 import { UsersService } from '@/modules/users/users.service';
-import { PrismaService } from '@/database/prisma.service';
+import { EmailService } from '@/jobs/services';
 import { REFRESH_SESSION_REPOSITORY } from '@/database/repositories';
 
 const mockGoogleUser: IGoogleUser = {
@@ -27,7 +27,7 @@ const mockUser = {
 describe('OAuthService', () => {
   let service: OAuthService;
   let usersService: Record<string, jest.Mock>;
-  let prisma: Record<string, Record<string, jest.Mock>>;
+  let emailService: Record<string, jest.Mock>;
   let jwtService: Record<string, jest.Mock>;
   let refreshSessionRepo: Record<string, jest.Mock>;
 
@@ -36,10 +36,11 @@ describe('OAuthService', () => {
       findByGoogleId: jest.fn(),
       findByEmail: jest.fn(),
       findById: jest.fn(),
+      linkGoogleAccount: jest.fn(),
       createOAuthUser: jest.fn(),
       updateLastLogin: jest.fn(),
     };
-    prisma = { user: { update: jest.fn() } };
+    emailService = { sendGoogleLinkedEmail: jest.fn().mockResolvedValue(undefined) };
     jwtService = {
       signAsync: jest.fn(),
       decode: jest.fn().mockReturnValue({ exp: Math.floor(Date.now() / 1000) + 604800 }),
@@ -54,7 +55,7 @@ describe('OAuthService', () => {
       providers: [
         OAuthService,
         { provide: UsersService, useValue: usersService },
-        { provide: PrismaService, useValue: prisma },
+        { provide: EmailService, useValue: emailService },
         { provide: JwtService, useValue: jwtService },
         { provide: REFRESH_SESSION_REPOSITORY, useValue: refreshSessionRepo },
         {
@@ -98,61 +99,75 @@ describe('OAuthService', () => {
       );
     });
 
-    it('should link Google account to existing local user', async () => {
-      usersService.findByGoogleId.mockResolvedValue(null);
-      usersService.findByEmail.mockResolvedValue(mockUser);
-      prisma.user.update.mockResolvedValue({ ...mockUser, googleId: 'g123' });
+    describe('when the email belongs to an existing account', () => {
+      const linkTo = (result: unknown) => {
+        usersService.findByGoogleId.mockResolvedValue(null);
+        usersService.findByEmail.mockResolvedValue(mockUser);
+        usersService.linkGoogleAccount.mockResolvedValue(result);
+      };
+      const linkedUser = { ...mockUser, googleId: 'g123' };
 
-      const result = await service.handleGoogleLogin(mockGoogleUser);
+      it('links it and signs in as that user', async () => {
+        linkTo({ outcome: 'linked', user: linkedUser, credentialsCleared: false });
 
-      expect(prisma.user.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'u1' },
-          data: expect.objectContaining({
-            googleId: 'g123',
-            emailVerified: true,
-            status: 'ACTIVE',
-          }),
-        }),
-      );
-      expect(result.isNewUser).toBe(false);
-    });
+        const result = await service.handleGoogleLogin(mockGoogleUser);
 
-    // Bug #13 regression: a user who registered by email and never
-    // verified is PENDING + unverified (regular registration never sets
-    // status — only EmailVerificationRepository's verify flow does).
-    // Signing in with Google for the first time hits this exact link
-    // path, and linkGoogleAccount must activate the account itself —
-    // nothing else ever will, since resend-verification short-circuits
-    // once emailVerified is true.
-    it('activates a never-verified local account on first Google link', async () => {
-      const unverifiedLocalUser = { ...mockUser, status: 'PENDING', emailVerified: false };
-      usersService.findByGoogleId.mockResolvedValue(null);
-      usersService.findByEmail.mockResolvedValue(unverifiedLocalUser);
-      prisma.user.update.mockResolvedValue({
-        ...unverifiedLocalUser,
-        googleId: 'g123',
-        emailVerified: true,
-        status: 'ACTIVE',
+        expect(usersService.linkGoogleAccount).toHaveBeenCalledWith('u1', {
+          googleId: 'g123',
+          email: 'test@gmail.com',
+          avatar: 'https://pic.url',
+        });
+        expect(result.tokens.accessToken).toBe('access-token');
+        expect(result.isNewUser).toBe(false);
+        expect(emailService.sendGoogleLinkedEmail).toHaveBeenCalledWith(
+          'test@gmail.com',
+          'test_abc',
+          false,
+        );
       });
 
-      const result = await service.handleGoogleLogin(mockGoogleUser);
+      it('tells the owner when linking removed the old password', async () => {
+        linkTo({ outcome: 'linked', user: linkedUser, credentialsCleared: true });
 
-      expect(prisma.user.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ emailVerified: true, status: 'ACTIVE' }),
-        }),
-      );
-      expect(result.tokens.accessToken).toBe('access-token');
-    });
+        await service.handleGoogleLogin(mockGoogleUser);
 
-    it('should throw when existing user already has Google provider', async () => {
-      usersService.findByGoogleId.mockResolvedValue(null);
-      usersService.findByEmail.mockResolvedValue({ ...mockUser, provider: 'GOOGLE' });
+        expect(emailService.sendGoogleLinkedEmail).toHaveBeenCalledWith(
+          'test@gmail.com',
+          'test_abc',
+          true,
+        );
+      });
 
-      await expect(service.handleGoogleLogin(mockGoogleUser)).rejects.toThrow(
-        'Account already linked to a different Google account',
-      );
+      it('signs in without a second notice when a concurrent callback already linked it', async () => {
+        linkTo({ outcome: 'already_linked', user: linkedUser });
+
+        const result = await service.handleGoogleLogin(mockGoogleUser);
+
+        expect(result.tokens.accessToken).toBe('access-token');
+        expect(emailService.sendGoogleLinkedEmail).not.toHaveBeenCalled();
+      });
+
+      it('still signs in when that notice cannot be sent', async () => {
+        linkTo({ outcome: 'linked', user: linkedUser, credentialsCleared: true });
+        emailService.sendGoogleLinkedEmail.mockRejectedValue(new Error('mail down'));
+
+        const result = await service.handleGoogleLogin(mockGoogleUser);
+
+        expect(result.tokens.accessToken).toBe('access-token');
+      });
+
+      it.each([
+        ['not_active', 'This account is not active'],
+        ['other_google_account', 'Account already linked to a different Google account'],
+        ['not_found', 'Failed to create or find user'],
+      ])('issues no tokens or session when the link is refused (%s)', async (outcome, message) => {
+        linkTo({ outcome });
+
+        await expect(service.handleGoogleLogin(mockGoogleUser)).rejects.toThrow(message);
+
+        expect(jwtService.signAsync).not.toHaveBeenCalled();
+        expect(refreshSessionRepo.create).not.toHaveBeenCalled();
+      });
     });
 
     it('should create new OAuth user when no match found', async () => {
