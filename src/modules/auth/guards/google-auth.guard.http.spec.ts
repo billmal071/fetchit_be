@@ -8,6 +8,7 @@ import { Injectable, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { PassportModule, PassportStrategy } from '@nestjs/passport';
+import { Request } from 'express';
 import { Strategy } from 'passport-jwt';
 import { JwtService } from '@nestjs/jwt';
 import { GlobalExceptionFilter } from '@/common/filters';
@@ -20,9 +21,13 @@ import { OAuthService } from '../services/oauth.service';
 const SECRET = 'x'.repeat(32);
 const signer = new JwtService({ secret: SECRET });
 const SIGNED_IN = 'http://fe/auth/oauth-callback#ok';
+const GOOGLE = 'https://accounts.google.test/consent';
 const FAILED = 'http://fe/auth/oauth-error?error=oauth_failed';
 
-/** Stand-in for GoogleStrategy: `?t=<jwt>` carries the Google profile. */
+/**
+ * Stand-in for GoogleStrategy: `?t=<jwt>` carries the Google profile, and
+ * `?start` sends the browser to Google as the real one does.
+ */
 @Injectable()
 class FakeGoogleStrategy extends PassportStrategy(Strategy, 'google') {
   constructor() {
@@ -30,6 +35,14 @@ class FakeGoogleStrategy extends PassportStrategy(Strategy, 'google') {
       jwtFromRequest: (req: { query: { t?: string } }) => req.query.t ?? null,
       secretOrKey: SECRET,
     });
+  }
+
+  authenticate(req: Request, options?: unknown): void {
+    if ('start' in req.query) {
+      this.redirect(GOOGLE);
+      return;
+    }
+    super.authenticate(req, options);
   }
 
   validate(payload: { bad?: boolean }): unknown {
@@ -90,6 +103,15 @@ describe('Google sign-in routes (HTTP)', () => {
     expect(res.status).toBe(302);
     expect(res.headers.get('location')).toBe(FAILED);
     expect(oauth.handleGoogleLogin).not.toHaveBeenCalled();
+    expect(filterSpy).not.toHaveBeenCalled();
+  });
+
+  it('sends the browser to Google, and only there, when the flow starts', async () => {
+    const res = await get('google?start');
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe(GOOGLE);
+    expect(oauth.getFrontendErrorUrl).not.toHaveBeenCalled();
     expect(filterSpy).not.toHaveBeenCalled();
   });
 
