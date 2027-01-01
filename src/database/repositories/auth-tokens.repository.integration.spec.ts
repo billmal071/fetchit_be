@@ -221,6 +221,33 @@ suite('auth token repositories (real Postgres)', () => {
       expect(await liveSessions(userId)).toBe(0);
     });
 
+    it('moves the token cutoff forward, and only for the user who reset', async () => {
+      const userId = await makeUser();
+      const bystander = await makeUser();
+      const before = Date.now();
+
+      await resets.resetPasswordWithToken(await resetToken(userId), userId, NEW_HASH);
+
+      const cutoff = async (id: string) =>
+        (await db.user.findUniqueOrThrow({ where: { id } })).tokensValidAfter;
+      expect((await cutoff(userId))?.getTime()).toBeGreaterThanOrEqual(before);
+      expect(await cutoff(bystander)).toBeNull();
+    });
+
+    it('leaves the cutoff alone when the reset is refused', async () => {
+      const userId = await makeUser();
+      const tokenId = await resetToken(userId);
+      await db.passwordReset.update({ where: { id: tokenId }, data: { usedAt: new Date() } });
+
+      await expect(resets.resetPasswordWithToken(tokenId, userId, NEW_HASH)).rejects.toThrow(
+        ALREADY_USED,
+      );
+
+      const user = await db.user.findUniqueOrThrow({ where: { id: userId } });
+      expect(user.tokensValidAfter).toBeNull();
+      expect(user.password).toBe(OLD_HASH);
+    });
+
     it('reset queued ahead of a login on the user row: the login re-reads the new hash and is refused', async () => {
       const userId = await makeUser();
       const tokenId = await resetToken(userId);

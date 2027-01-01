@@ -21,7 +21,10 @@ const makeRepo = (consumedCount: number, row: unknown = null) => {
       updateMany: track('passwordReset.updateMany', { count: consumedCount }),
       findUnique: track('passwordReset.findUnique', row),
     },
-    user: { update: track('user.update', {}) },
+    user: {
+      update: track('user.update', {}),
+      updateMany: track('user.updateMany', { count: 1 }),
+    },
     refreshSession: { updateMany: track('refreshSession.updateMany', { count: 2 }) },
   };
   const prisma = {
@@ -36,7 +39,7 @@ const makeRepo = (consumedCount: number, row: unknown = null) => {
 };
 
 describe('PasswordResetRepository.resetPasswordWithToken', () => {
-  it('consumes the token atomically, sets the password and revokes all sessions', async () => {
+  it('consumes the token atomically, sets the password, and ends all sessions and access tokens', async () => {
     const { tx, repo } = makeRepo(1);
 
     await repo.resetPasswordWithToken('t1', 'u1', 'hash');
@@ -53,6 +56,12 @@ describe('PasswordResetRepository.resetPasswordWithToken', () => {
       where: { userId: 'u1', revokedAt: null },
       data: { revokedAt: expect.any(Date) },
     });
+    expect(tx.user.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'u1' }),
+        data: { tokensValidAfter: expect.any(Date) },
+      }),
+    );
   });
 
   it('takes the user row lock before consuming the token and changing the password', async () => {
@@ -68,6 +77,7 @@ describe('PasswordResetRepository.resetPasswordWithToken', () => {
       'passwordReset.updateMany',
       'user.update',
       'refreshSession.updateMany',
+      'user.updateMany',
     ]);
     expect(tx.$queryRaw.mock.calls[0].slice(1)).toEqual(['u1']);
     expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
@@ -87,6 +97,7 @@ describe('PasswordResetRepository.resetPasswordWithToken', () => {
     );
 
     expect(tx.user.update).not.toHaveBeenCalled();
+    expect(tx.user.updateMany).not.toHaveBeenCalled();
     expect(tx.refreshSession.updateMany).not.toHaveBeenCalled();
   });
 

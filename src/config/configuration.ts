@@ -25,7 +25,7 @@ export interface IJwtConfig {
   refreshSecret: string | undefined;
   refreshExpiresIn: string;
   /**
-   * Dark-launch switch for the access-token cutoff (users.tokensValidAfter)
+   * Dark-launch switch for the token cutoff (users.tokensValidAfter)
    * and the websocket handshake account checks. Default false.
    */
   enforceTokenCutoff?: boolean;
