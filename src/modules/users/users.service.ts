@@ -14,7 +14,7 @@ import { hashPassword } from '@/common/utils';
 import { PaginationDto } from '@/common/dto';
 import { createPaginationMeta, resolveSortField } from '@/common/utils';
 import { IPaginatedResult } from '@/common/interfaces';
-import { IUserRepository, USER_REPOSITORY } from '@/database/repositories';
+import { GoogleLinkResult, IUserRepository, USER_REPOSITORY } from '@/database/repositories';
 
 const SORTABLE_FIELDS = [
   'createdAt',
@@ -64,6 +64,13 @@ export class UsersService {
 
   async findByGoogleId(googleId: string): Promise<User | null> {
     return this.userRepository.findByGoogleId(googleId);
+  }
+
+  async linkGoogleAccount(
+    userId: string,
+    google: { googleId: string; avatar?: string },
+  ): Promise<GoogleLinkResult> {
+    return this.userRepository.linkGoogleAccount(userId, google);
   }
 
   async createOAuthUser(data: {

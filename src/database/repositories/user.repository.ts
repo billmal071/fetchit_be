@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { User, Prisma, UserStatus, UserRole } from '@prisma/client';
+import { AuthProvider, User, Prisma, UserStatus, UserRole } from '@prisma/client';
+import { advanceTokensValidAfter } from '@/common/utils/tokens-valid-after.util';
 import { PrismaService } from '../prisma.service';
-import { IUserRepository } from './interfaces';
+import { USER_ROW_LOCK_TX_OPTIONS, lockUserRow } from '../user-row-lock';
+import { GoogleLinkResult, IUserRepository } from './interfaces';
 
 @Injectable()
 export class UserRepository implements IUserRepository {
@@ -33,6 +35,58 @@ export class UserRepository implements IUserRepository {
     return this.prisma.user.findFirst({
       where: { googleId, deletedAt: null },
     });
+  }
+
+  async linkGoogleAccount(
+    userId: string,
+    google: { googleId: string; avatar?: string },
+  ): Promise<GoogleLinkResult> {
+    return this.prisma.$transaction(async (tx): Promise<GoogleLinkResult> => {
+      // Lock FIRST, then read: the caller's copy of the user may be stale. A
+      // suspension or password login that got here first is seen below; one
+      // that arrives later waits and then acts on the linked row.
+      await lockUserRow(tx, userId);
+      const current = await tx.user.findUnique({ where: { id: userId } });
+
+      if (!current || current.deletedAt !== null) {
+        return { outcome: 'not_found' };
+      }
+      if (current.status === UserStatus.SUSPENDED || current.status === UserStatus.INACTIVE) {
+        return { outcome: 'not_active' };
+      }
+      if (current.googleId === google.googleId) {
+        // A concurrent callback for the same Google account linked it. Nothing
+        // left to do, and the session it has just created must survive.
+        return { outcome: 'linked', user: current, credentialsCleared: false };
+      }
+      if (current.googleId !== null || current.provider === AuthProvider.GOOGLE) {
+        return { outcome: 'other_google_account' };
+      }
+
+      const emailUnproven = !current.emailVerified;
+      const user = await tx.user.update({
+        where: { id: userId },
+        data: {
+          googleId: google.googleId,
+          avatar: google.avatar || undefined,
+          emailVerified: true, // Google verified it
+          // Only PENDING and ACTIVE get this far. Bug #13: a never-verified
+          // account is PENDING and nothing else would ever activate it.
+          status: UserStatus.ACTIVE,
+          ...(emailUnproven && { password: null, phone: null }),
+        },
+      });
+
+      if (emailUnproven) {
+        await advanceTokensValidAfter(tx, userId);
+        await tx.refreshSession.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+
+      return { outcome: 'linked', user, credentialsCleared: emailUnproven };
+    }, USER_ROW_LOCK_TX_OPTIONS);
   }
 
   async findAll(options?: {

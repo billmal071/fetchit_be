@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import { render } from '@react-email/render';
 import { EmailTemplateService } from './email-template.service';
+import { GoogleLinkedEmail } from './templates/GoogleLinkedEmail';
 import { ShopperApplicationEmail } from './templates/ShopperApplicationEmail';
 import { HandymanVerificationEmail } from './templates/HandymanVerificationEmail';
 
@@ -67,5 +68,18 @@ describe('EmailTemplateService handyman templates', () => {
       username: 'han',
       reason: 'blurry ID',
     });
+  });
+});
+
+describe('EmailTemplateService Google link template', () => {
+  it('renders the Google-linked notice', async () => {
+    const renderMock = render as jest.Mock;
+    renderMock.mockClear();
+
+    await new EmailTemplateService().renderTemplate('google-linked', { username: 'amaka' });
+
+    const element = renderMock.mock.calls[0][0] as ReactElement;
+    expect(element.type).toBe(GoogleLinkedEmail);
+    expect(element.props).toEqual({ username: 'amaka' });
   });
 });

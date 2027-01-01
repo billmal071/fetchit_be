@@ -3,10 +3,12 @@ import { render } from '@react-email/render';
 import { WelcomeEmail } from './templates/WelcomeEmail';
 import { PasswordResetEmail } from './templates/PasswordResetEmail';
 import { EmailVerificationEmail } from './templates/EmailVerificationEmail';
+import { GoogleLinkedEmail } from './templates/GoogleLinkedEmail';
 import { ShopperApplicationEmail } from './templates/ShopperApplicationEmail';
 import { HandymanVerificationEmail } from './templates/HandymanVerificationEmail';
 
 export type TemplateName = 'welcome' | 'password-reset' | 'email-verification'
+  | 'google-linked'
   | 'shopper-approved'
   | 'shopper-needs-update'
   | 'handyman-verified'
@@ -35,6 +37,11 @@ export class EmailTemplateService {
             username={String(context.username ?? '')}
             verificationUrl={String(context.verificationUrl ?? '')}
           />,
+          { pretty: true },
+        );
+      case 'google-linked':
+        return render(
+          <GoogleLinkedEmail username={String(context.username ?? '')} />,
           { pretty: true },
         );
       case 'shopper-approved':

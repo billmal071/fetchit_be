@@ -53,6 +53,15 @@ export class EmailService {
     });
   }
 
+  async sendGoogleLinkedEmail(email: string, username: string): Promise<void> {
+    await this.sendEmail({
+      to: email,
+      subject: 'Google Sign-In Linked - FetchIt',
+      template: 'google-linked',
+      context: { username },
+    });
+  }
+
   private async getEmailTemplate(
     template: TemplateName,
     context: Record<string, unknown>,

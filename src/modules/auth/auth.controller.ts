@@ -178,8 +178,9 @@ export class AuthController {
     summary: 'Initiate Google OAuth flow',
     description: 'Initiate Google OAuth2 authentication flow.',
   })
-  async googleAuth(): Promise<void> {
-    // Guard redirects to Google
+  googleAuth(@Res() res: Response): void {
+    // The guard redirects to Google, so this only runs if it could not.
+    this.redirectGoogleFailure(res, 'Google authentication failed');
   }
 
   @Get('google/callback')
@@ -187,9 +188,15 @@ export class AuthController {
   @UseGuards(GoogleAuthGuard)
   @ApiExcludeEndpoint()
   async googleAuthCallback(
-    @CurrentUser() googleUser: IGoogleProfile,
+    @CurrentUser() googleUser: IGoogleProfile | null,
     @Res() res: Response,
   ): Promise<void> {
+    // GoogleAuthGuard leaves this empty when Google authentication fails.
+    if (!googleUser) {
+      this.redirectGoogleFailure(res, 'Google authentication failed');
+      return;
+    }
+
     try {
       const { redirectUrl } = await this.oauthService.handleGoogleLogin({
         googleId: googleUser.googleId,
@@ -200,10 +207,14 @@ export class AuthController {
       });
       res.redirect(redirectUrl);
     } catch (error) {
-      const errorUrl = this.oauthService.getFrontendErrorUrl(
+      this.redirectGoogleFailure(
+        res,
         error instanceof Error ? error.message : 'OAuth authentication failed',
       );
-      res.redirect(errorUrl);
     }
+  }
+
+  private redirectGoogleFailure(res: Response, reason: string): void {
+    res.redirect(this.oauthService.getFrontendErrorUrl(reason));
   }
 }
